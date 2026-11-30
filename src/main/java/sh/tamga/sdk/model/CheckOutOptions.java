@@ -72,7 +72,7 @@ public final class CheckOutOptions {
   }
 
   /**
-   * Reports whether the caller chose {@link #withEncrypt(boolean)}. When not, {@link TamgaClient}
+   * Reports whether the caller chose {@link #withEncrypt(boolean)}. When not, {@code TamgaClient}
    * encrypts under license-key authentication -- the server refuses a plain file there -- and
    * leaves vendor tokens on plain.
    */

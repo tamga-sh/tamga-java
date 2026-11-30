@@ -178,6 +178,11 @@ tasks.jacocoTestCoverageVerification {
 
 tasks.check {
     dependsOn(tasks.jacocoTestCoverageVerification)
+    // The publish workflow builds the javadoc jar, and a javadoc ERROR (an unresolved {@link},
+    // say) fails the release after the tag and GitHub release already exist. v1.5.0 shipped that
+    // way: `check` passed and nothing ran javadoc until the publish step. Warnings are not gated;
+    // only errors fail this task.
+    dependsOn(tasks.javadoc)
 }
 
 checkstyle {
