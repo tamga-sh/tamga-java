@@ -11,9 +11,9 @@ import sh.tamga.sdk.model.ValidationMeta;
  * {@link TamgaMachineOverLimitException}.)
  *
  * <p>The machine {@code activateMachine} had just registered is deleted before this is thrown, so
- * it holds no seat. If that delete itself failed, {@link #rollbackFailure()} carries the failure
- * and the row may still exist -- {@link #machine()} names it so the caller can remove it. Both
- * failures are reachable from this exception; neither hides the other.
+ * it holds no seat -- unless it was a machine that already existed ({@link #rolledBack()} is then
+ * {@code false} and it is left alone). If the delete itself fails,
+ * {@link TamgaActivationRollbackFailedException} is thrown instead and carries both failures.
  */
 public final class TamgaActivationRejectedException extends RuntimeException {
 
@@ -29,29 +29,20 @@ public final class TamgaActivationRejectedException extends RuntimeException {
    * @param validationMeta the verdict that refused it
    * @param machine the machine the activation registered
    * @param rolledBack whether the machine was deleted
-   * @param rollbackFailure why the delete failed, or {@code null}
    */
   public TamgaActivationRejectedException(ValidationMeta validationMeta, Machine machine,
-      boolean rolledBack, RuntimeException rollbackFailure) {
-    super(message(validationMeta, rolledBack, rollbackFailure), rollbackFailure);
+      boolean rolledBack) {
+    super(message(validationMeta, rolledBack));
     this.validationMeta = validationMeta;
     this.machine = machine;
     this.rolledBack = rolledBack;
   }
 
-  private static String message(ValidationMeta meta, boolean rolledBack,
-      RuntimeException rollbackFailure) {
+  private static String message(ValidationMeta meta, boolean rolledBack) {
     String code = meta == null ? "unknown" : String.valueOf(meta.code());
     String detail = meta == null || meta.detail() == null ? "" : ": " + meta.detail();
-    String tail;
-    if (rollbackFailure != null) {
-      tail = " The machine could NOT be removed and may still hold a seat ("
-          + rollbackFailure.getClass().getSimpleName() + ").";
-    } else if (rolledBack) {
-      tail = " The machine was removed.";
-    } else {
-      tail = " The existing machine was left in place.";
-    }
+    String tail = rolledBack ? " The machine was removed."
+        : " The existing machine was left in place.";
     return "Machine activation refused: validation verdict " + code + detail + "." + tail;
   }
 
@@ -78,13 +69,8 @@ public final class TamgaActivationRejectedException extends RuntimeException {
     return machine;
   }
 
-  /** Whether the machine was deleted. {@code false} for a reused machine or a failed delete. */
+  /** Whether the machine was deleted. {@code false} for a machine that already existed. */
   public boolean rolledBack() {
     return rolledBack;
-  }
-
-  /** Returns why the rollback delete failed, or {@code null} when it did not fail or not run. */
-  public Throwable rollbackFailure() {
-    return getCause();
   }
 }

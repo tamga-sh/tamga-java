@@ -15,7 +15,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
 import sh.tamga.sdk.support.Vectors;
 
-/** The six shared response-signature vectors, driven straight at the verifier. */
+/** The eleven shared response-signature vectors (version 2), driven straight at the verifier. */
 class ResponseSignatureVerifierTest {
 
   private static final JsonNode VECTORS = Vectors.load("response-signature.json");
@@ -31,45 +31,51 @@ class ResponseSignatureVerifierTest {
     return SigningKeySet.ofPublicKeys(VECTORS.get("public_key_b64").asText());
   }
 
+  static byte[] requestBody(JsonNode vector) {
+    JsonNode body = vector.get("request").get("body");
+    return body.isNull() ? null : body.asText().getBytes(StandardCharsets.UTF_8);
+  }
+
+  static String nonceOf(JsonNode vector) {
+    Matcher nonce = NONCE.matcher(
+        vector.get("request").get("headers").get("Tamga-Accept-Signature").asText());
+    assertThat(nonce.find()).isTrue();
+    return nonce.group(1);
+  }
+
   private static void verify(JsonNode vector, SigningKeySet keys) {
     JsonNode request = vector.get("request");
     JsonNode response = vector.get("response");
     JsonNode headers = response.get("headers");
-    Matcher nonce = NONCE.matcher(request.get("tamga_accept_signature").asText());
-    assertThat(nonce.find()).isTrue();
     ResponseSignatureVerifier.verify(keys, request.get("method").asText(),
-        request.get("path").asText(), nonce.group(1), response.get("status").asInt(),
-        headers.get("Content-Digest").asText(), headers.get("Signature-Input").asText(),
-        headers.get("Signature").asText(),
+        request.get("path").asText(), requestBody(vector), nonceOf(vector),
+        response.get("status").asInt(), headers.get("Content-Digest").asText(),
+        headers.get("Signature-Input").asText(), headers.get("Signature").asText(),
         response.get("body").asText().getBytes(StandardCharsets.UTF_8));
   }
 
   @ParameterizedTest
   @MethodSource("cases")
   void everyCaseHasTheExpectedOutcome(JsonNode vector) {
-    String name = vector.get("name").asText();
-    switch (name) {
-      case "valid":
-      case "valid_but_other_product":
-        assertThatCode(() -> verify(vector, keys())).doesNotThrowAnyException();
-        break;
-      case "tampered_body_valid_flipped":
-      case "replayed_with_other_request_nonce":
-      case "replayed_on_other_path":
-      case "created_far_from_meta_ts":
-        assertThatThrownBy(() -> verify(vector, keys()))
-            .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
-            .satisfies(e -> assertThat(((TamgaResponseSignatureException) e).errorCode())
-                .isEqualTo("RESPONSE_SIGNATURE_INVALID"));
-        break;
-      default:
-        throw new AssertionError("vector case without a test: " + name);
+    String expected = vector.get("outcome").get("verification").asText();
+
+    if ("OK".equals(expected)) {
+      assertThatCode(() -> verify(vector, keys())).describedAs(vector.get("name").asText())
+          .doesNotThrowAnyException();
+    } else {
+      assertThat(expected).isEqualTo("RESPONSE_SIGNATURE_INVALID");
+      assertThatThrownBy(() -> verify(vector, keys()))
+          .describedAs(vector.get("name").asText())
+          .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+          .satisfies(e -> assertThat(((TamgaResponseSignatureException) e).errorCode())
+              .isEqualTo("RESPONSE_SIGNATURE_INVALID"));
     }
   }
 
   @Test
-  void theVectorFileHasSixCases() {
-    assertThat(VECTORS.get("cases")).hasSize(6);
+  void theVectorFileIsVersionTwoWithElevenCases() {
+    assertThat(VECTORS.get("version").asInt()).isEqualTo(2);
+    assertThat(VECTORS.get("cases")).hasSize(11);
   }
 
   @Test
@@ -97,7 +103,7 @@ class ResponseSignatureVerifierTest {
         "alg=\"ed25519\";tag=\"x\"");
 
     assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST",
-        good.get("request").get("path").asText(), "q3JpX0dLm9wT2fV8aZcE1uYbN4sRhK7d", 200,
+        good.get("request").get("path").asText(), requestBody(good), nonceOf(good), 200,
         headers.get("Content-Digest").asText(), relaxed, headers.get("Signature").asText(),
         good.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8)))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
@@ -109,8 +115,8 @@ class ResponseSignatureVerifierTest {
     JsonNode headers = good.get("response").get("headers");
 
     assertThatCode(() -> ResponseSignatureVerifier.verify(keys(), "POST",
-        "/tamga-proxy" + good.get("request").get("path").asText(),
-        "q3JpX0dLm9wT2fV8aZcE1uYbN4sRhK7d", 200, headers.get("Content-Digest").asText(),
+        "/tamga-proxy" + good.get("request").get("path").asText(), requestBody(good),
+        nonceOf(good), 200, headers.get("Content-Digest").asText(),
         headers.get("Signature-Input").asText(), headers.get("Signature").asText(),
         good.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8)))
         .doesNotThrowAnyException();

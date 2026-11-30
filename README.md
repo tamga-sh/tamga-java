@@ -73,11 +73,14 @@ machine just created is deleted before the exception is thrown, so no seat is le
 over-limit license is reported the same way whether the server refuses the create outright or lets
 it through and reports the limit at validation. The one exception is `HEARTBEAT_NOT_STARTED`: a
 machine created a moment ago cannot have pinged yet, so a policy that requires heartbeats says so
-for every first activation, and that verdict is not a refusal:
+for every first activation, and that verdict is not a refusal. If the cleanup delete itself fails,
+`TamgaActivationRollbackFailedException` (`ACTIVATION_ROLLBACK_FAILED`) carries both the refusal and
+the delete failure:
 
 ```java
 import sh.tamga.sdk.HeartbeatScheduler;
 import sh.tamga.sdk.error.TamgaActivationRejectedException;
+import sh.tamga.sdk.error.TamgaActivationRollbackFailedException;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaMachineOverLimitException;
 import sh.tamga.sdk.model.ActivationResult;
@@ -108,9 +111,14 @@ try {
   showSeatLimitMessage(e.validationMeta().code());
 } catch (TamgaActivationRejectedException e) {
   // Suspended, expired, another product or policy, a missing entitlement... e.code() says which.
-  // If the cleanup delete itself failed, e.rollbackFailure() says why and e.machine() names the
-  // row that may still hold a seat.
-  showRefusal(e.code(), e.rollbackFailure());
+  // The machine was removed.
+  showRefusal(e.code());
+} catch (TamgaActivationRollbackFailedException e) {
+  // ACTIVATION_ROLLBACK_FAILED: refused AND the cleanup delete failed. e.code() is the refusal,
+  // e.rollbackFailure() says why the delete failed, and e.machine() names the row that may still
+  // hold a seat.
+  showRefusal(e.code());
+  retryDelete(e.machine());
 } catch (TamgaActivationValidationException e) {
   // The machine was created but could not be validated — a network blip, say.
   // It still exists, so retry validation or clean it up.
@@ -389,15 +397,22 @@ What each part is for:
 2. **`OfflineCheckout.verifyLicenseAndMachine`** verifies the pair together: the machine file must
    name the license file's license and policy and the caller's fingerprint, and
    `requireEncrypted` covers both. `expectedProductId` is what stops another product's genuine file
-   from verifying. `requireExpiry` refuses a file that never lapses. Pass a trusted clock
+   from verifying; it is checked before the file's own expiry and state, so another product's
+   expired file is a `PRODUCT_MISMATCH`, never a license for you to inspect. `requireExpiry`
+   refuses a file that never lapses. Pass a trusted clock
    (`nowUnixSeconds` or `clock`) rather than relying on the user's.
 3. **A product-pinned client.** `TamgaClient.Builder.productId` adds `scope.product` to every
-   validation and rejects, client-side, a reply for another product or policy
+   validation and rejects, client-side, a reply whose product or policy id is absent or different
    (`PRODUCT_SCOPE_MISMATCH`, `POLICY_SCOPE_MISMATCH`) even from a server that ignores `scope`.
-   It does not apply to `quickValidate`, which takes no scope and returns no license to check.
+   It cannot run on `quickValidate`, whose flat reply has no license to check and which takes no
+   scope: a pinned or scoped client must use `validateById`.
 4. **`responseSigning(keys, true)`.** The client asks for a signature with a fresh nonce on each
-   validation call and refuses a reply that does not verify. With `require` set an unsigned reply
-   is `RESPONSE_SIGNATURE_MISSING`; without it, an unsigned reply is passed through unverified.
+   validation call and refuses a reply that does not verify. The signature also covers the exact
+   request body the client sent (so a relay cannot strip `scope.fingerprint` or
+   `scope.entitlements` and forward the unscoped verdict): a request with a body must be answered in
+   the five-component form, one without (`quickValidate`) in the four-component form, and anything
+   else is `RESPONSE_SIGNATURE_INVALID`. With `require` set an unsigned 2xx reply is
+   `RESPONSE_SIGNATURE_MISSING`; without it, an unsigned reply is passed through unverified.
 5. **Entitlements come from the signed list.** `requiredEntitlements` checks the file's signed
    `entitlements`; a file without the list fails closed (`ENTITLEMENTS_UNAVAILABLE`). Never gate on
    an `included` section, which is not signed.

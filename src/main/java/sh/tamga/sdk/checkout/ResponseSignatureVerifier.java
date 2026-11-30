@@ -38,8 +38,15 @@ public final class ResponseSignatureVerifier {
   private static final int SIGNATURE_LENGTH = 64;
   private static final String PATH_ANCHOR = "/v1/";
 
-  private static final Pattern SIGNATURE_INPUT = Pattern.compile(
+  /** The reply to a request that carried no body (quick-validate): four covered components. */
+  private static final Pattern SIGNATURE_INPUT_NO_BODY = Pattern.compile(
       "^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);"
+          + "created=(\\d{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";"
+          + "nonce=\"([A-Za-z0-9_-]{16,64})\"$");
+  /** The reply to a request that carried a body: the request body's digest is covered too. */
+  private static final Pattern SIGNATURE_INPUT_WITH_BODY = Pattern.compile(
+      "^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req "
+          + "\"content-digest\";req\\);"
           + "created=(\\d{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";"
           + "nonce=\"([A-Za-z0-9_-]{16,64})\"$");
   private static final Pattern SIGNATURE = Pattern.compile("^sig1=:([A-Za-z0-9+/]+={0,2}):$");
@@ -76,6 +83,10 @@ public final class ResponseSignatureVerifier {
    * @param requestPath the path the client actually requested, without query string; only the part
    *     from the first {@code /v1/} on is used, so a reverse proxy that prefixes a path still
    *     matches
+   * @param requestBody the exact bytes the client sent as the request body, or {@code null} /
+   *     empty when it sent none. This decides which {@code Signature-Input} form is acceptable --
+   *     five components with a body, four without -- and supplies the request digest the
+   *     signature must cover. It is never read from the response.
    * @param nonce the nonce this request sent
    * @param status the response status code
    * @param contentDigest the {@code Content-Digest} header, or {@code null}
@@ -85,16 +96,19 @@ public final class ResponseSignatureVerifier {
    * @throws TamgaResponseSignatureException.InvalidException on any failure
    */
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static void verify(SigningKeySet keys, String method, String requestPath, String nonce,
-      int status, String contentDigest, String signatureInput, String signature, byte[] body) {
+  public static void verify(SigningKeySet keys, String method, String requestPath,
+      byte[] requestBody, String nonce, int status, String contentDigest, String signatureInput,
+      String signature, byte[] body) {
     if (signatureInput == null || signature == null || contentDigest == null) {
       throw new TamgaResponseSignatureException.InvalidException(
           "a signature header is missing");
     }
-    Matcher input = SIGNATURE_INPUT.matcher(signatureInput);
+    boolean boundToRequestBody = requestBody != null && requestBody.length > 0;
+    Matcher input = (boundToRequestBody ? SIGNATURE_INPUT_WITH_BODY : SIGNATURE_INPUT_NO_BODY)
+        .matcher(signatureInput);
     if (!input.matches()) {
       throw new TamgaResponseSignatureException.InvalidException(
-          "Signature-Input is not the expected form");
+          "Signature-Input is not the form this request calls for");
     }
     if (!input.group(3).equals(nonce)) {
       throw new TamgaResponseSignatureException.InvalidException(
@@ -118,6 +132,7 @@ public final class ResponseSignatureVerifier {
         + "\"content-digest\": " + contentDigest + "\n"
         + "\"@method\";req: " + method.toUpperCase(java.util.Locale.ROOT) + "\n"
         + "\"@path\";req: " + requestPath.substring(anchor) + "\n"
+        + (boundToRequestBody ? "\"content-digest\";req: " + sha256Digest(requestBody) + "\n" : "")
         + "\"@signature-params\": " + params;
     if (!signatureVerifies(keys, keyId, base.getBytes(StandardCharsets.UTF_8), sig)) {
       throw new TamgaResponseSignatureException.InvalidException("the signature does not verify");

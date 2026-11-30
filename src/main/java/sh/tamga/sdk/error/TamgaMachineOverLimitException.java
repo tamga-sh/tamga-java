@@ -52,33 +52,13 @@ public final class TamgaMachineOverLimitException extends RuntimeException {
    */
   public TamgaMachineOverLimitException(ValidationMeta validationMeta, boolean rolledBack,
       Throwable cause) {
-    this(validationMeta, rolledBack, cause, null);
-  }
-
-  /**
-   * Creates the exception for a rollback that may itself have failed.
-   *
-   * @param rollbackFailure why deleting the just-created machine failed, or {@code null}. It is
-   *     added as a suppressed exception and reachable through {@link #rollbackFailure()}; the
-   *     machine row may still exist.
-   */
-  public TamgaMachineOverLimitException(ValidationMeta validationMeta, boolean rolledBack,
-      Throwable cause, RuntimeException rollbackFailure) {
-    super(message(validationMeta, rolledBack, rollbackFailure), cause);
+    super(message(validationMeta, rolledBack), cause);
     this.validationMeta = validationMeta;
     this.rolledBack = rolledBack;
-    if (rollbackFailure != null) {
-      addSuppressed(rollbackFailure);
-    }
   }
 
-  private static String message(ValidationMeta validationMeta, boolean rolledBack,
-      RuntimeException rollbackFailure) {
+  private static String message(ValidationMeta validationMeta, boolean rolledBack) {
     String code = validationMeta == null ? "unknown" : String.valueOf(validationMeta.code());
-    if (rollbackFailure != null) {
-      return "Machine activation refused: over policy limit (" + code + "), and the machine could"
-          + " NOT be removed (" + rollbackFailure.getClass().getSimpleName() + ")";
-    }
     return (rolledBack ? "Machine activation rolled back: over policy limit ("
         : "Machine activation refused at creation: over policy limit (") + code + ")";
   }
@@ -99,11 +79,5 @@ public final class TamgaMachineOverLimitException extends RuntimeException {
    */
   public boolean rolledBack() {
     return rolledBack;
-  }
-
-  /** Returns why the rollback delete failed, or {@code null} when it did not fail. */
-  public Throwable rollbackFailure() {
-    Throwable[] suppressed = getSuppressed();
-    return suppressed.length == 0 ? null : suppressed[0];
   }
 }

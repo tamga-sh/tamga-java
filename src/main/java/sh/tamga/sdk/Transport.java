@@ -317,8 +317,9 @@ public final class Transport {
       }
       return;
     }
-    ResponseSignatureVerifier.verify(signing.keys, sent.method, sent.path, sent.nonce,
-        response.code(), response.header("Content-Digest"), signatureInput, signature, bytes);
+    ResponseSignatureVerifier.verify(signing.keys, sent.method, sent.path, sent.requestBody,
+        sent.nonce, response.code(), response.header("Content-Digest"), signatureInput, signature,
+        bytes);
   }
 
   JsonNode getJson(List<String> segments, Map<String, String> query) {
@@ -415,12 +416,14 @@ public final class Transport {
     private final Response response;
     private final String method;
     private final String path;
+    private final byte[] requestBody;
     private final String nonce;
 
-    Sent(Response response, String method, String path, String nonce) {
+    Sent(Response response, String method, String path, byte[] requestBody, String nonce) {
       this.response = response;
       this.method = method;
       this.path = path;
+      this.requestBody = requestBody;
       this.nonce = nonce;
     }
   }
@@ -445,7 +448,7 @@ public final class Transport {
       }
 
       if (response.code() != 429 || !retryable || attempt >= maxRetries) {
-        return new Sent(response, method, request.url().encodedPath(), nonce);
+        return new Sent(response, method, request.url().encodedPath(), encodedBody, nonce);
       }
 
       long delay = retryDelayMillis(attempt, parseRetryAfterSeconds(response.header("Retry-After")),

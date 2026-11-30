@@ -17,21 +17,20 @@ class HardeningErrorsTest {
   @Test
   void rejectedActivationSaysWhetherTheMachineWasRemoved() {
     TamgaActivationRejectedException removed =
-        new TamgaActivationRejectedException(SUSPENDED, null, true, null);
+        new TamgaActivationRejectedException(SUSPENDED, null, true);
     TamgaActivationRejectedException kept =
-        new TamgaActivationRejectedException(SUSPENDED, null, false, null);
+        new TamgaActivationRejectedException(SUSPENDED, null, false);
 
     assertThat(removed.getMessage()).contains("SUSPENDED").contains("The machine was removed");
     assertThat(kept.getMessage()).contains("left in place");
     assertThat(removed.validationMeta()).isSameAs(SUSPENDED);
     assertThat(removed.detail()).isEqualTo("suspended");
-    assertThat(removed.rollbackFailure()).isNull();
   }
 
   @Test
   void rejectedActivationWithoutVerdictReportsUnknown() {
     TamgaActivationRejectedException none =
-        new TamgaActivationRejectedException(null, null, true, null);
+        new TamgaActivationRejectedException(null, null, true);
 
     assertThat(none.code()).isEqualTo(ValidationCode.UNKNOWN);
     assertThat(none.detail()).isNull();
@@ -42,7 +41,6 @@ class HardeningErrorsTest {
   void anOverLimitExceptionWithoutRollbackFailureReportsNone() {
     TamgaMachineOverLimitException limit = new TamgaMachineOverLimitException(SUSPENDED);
 
-    assertThat(limit.rollbackFailure()).isNull();
     assertThat(limit.rolledBack()).isTrue();
   }
 
@@ -71,5 +69,23 @@ class HardeningErrorsTest {
     assertThat(new TamgaCheckoutException.PolicyMismatchException("m", "p").actualPolicyId())
         .isEqualTo("p");
     assertThat(new TamgaCheckoutException.LicenseSuspendedException().license()).isNull();
+  }
+
+  @Test
+  void rollbackFailedExposesBothFailuresAndToleratesMissingVerdict() {
+    RuntimeException deleteFailure = new IllegalStateException("delete failed");
+    TamgaActivationRollbackFailedException failed =
+        new TamgaActivationRollbackFailedException(SUSPENDED, null, deleteFailure);
+    TamgaActivationRollbackFailedException bare =
+        new TamgaActivationRollbackFailedException(null, null, deleteFailure);
+
+    assertThat(failed.errorCode()).isEqualTo("ACTIVATION_ROLLBACK_FAILED");
+    assertThat(failed.code()).isEqualTo(ValidationCode.SUSPENDED);
+    assertThat(failed.detail()).isEqualTo("suspended");
+    assertThat(failed.rollbackFailure()).isSameAs(deleteFailure);
+    assertThat(failed.machine()).isNull();
+    assertThat(bare.code()).isEqualTo(ValidationCode.UNKNOWN);
+    assertThat(bare.detail()).isNull();
+    assertThat(bare.getMessage()).contains("unknown").contains("IllegalStateException");
   }
 }

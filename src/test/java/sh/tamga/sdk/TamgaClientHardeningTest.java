@@ -17,8 +17,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.error.TamgaActivationRejectedException;
+import sh.tamga.sdk.error.TamgaActivationRollbackFailedException;
 import sh.tamga.sdk.error.TamgaApiException;
-import sh.tamga.sdk.error.TamgaMachineOverLimitException;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
 import sh.tamga.sdk.model.ActivationResult;
 import sh.tamga.sdk.model.CheckOutOptions;
@@ -172,14 +172,48 @@ class TamgaClientHardeningTest {
   }
 
   @Test
-  void theAssertionIsSilentWhenTheResponseCarriesNoProductId() throws Exception {
+  void replyWithoutProductIdUnderProductScopeIsMismatch() throws Exception {
+    // Fail closed: "the reply does not say" is what an old server or a stripped reply looks like.
     enqueue("{\"data\":{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{\"key\":\"K\"}},"
         + "\"meta\":{\"ts\":\"2026-08-20T10:00:00Z\",\"valid\":true,\"detail\":\"d\","
         + "\"code\":\"VALID\"}}");
 
     ValidationResult result = builder().productId(PRODUCT).build().validateByKey("KEY-1");
 
-    assertThat(result.valid()).isTrue();
+    assertThat(result.valid()).isFalse();
+    assertThat(result.meta().code()).isEqualTo(ValidationCode.PRODUCT_SCOPE_MISMATCH);
+  }
+
+  @Test
+  void replyWithoutPolicyIdUnderPolicyScopeIsMismatch() throws Exception {
+    enqueue("{\"data\":{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{\"key\":\"K\"}},"
+        + "\"meta\":{\"ts\":\"2026-08-20T10:00:00Z\",\"valid\":true,\"detail\":\"d\","
+        + "\"code\":\"VALID\"}}");
+
+    ValidationResult result = builder().build().validateById("lic-1",
+        ValidateOptions.defaults().withScope(Scope.none().withPolicy(POLICY)));
+
+    assertThat(result.meta().code()).isEqualTo(ValidationCode.POLICY_SCOPE_MISMATCH);
+  }
+
+  @Test
+  void errorReplyIsNotRelabelledByTheScopeAssertion() throws Exception {
+    enqueueError(401, "LICENSE_SUSPENDED");
+
+    assertThatThrownBy(() -> builder().productId(PRODUCT).build().validateByKey("KEY-1"))
+        .isInstanceOf(TamgaApiException.LicenseSuspendedException.class);
+  }
+
+  @Test
+  void quickValidateIsNotProductBoundAndSendsNoScope() throws Exception {
+    enqueue("{\"ts\":\"2026-08-20T10:00:00Z\",\"valid\":true,\"detail\":\"d\","
+        + "\"code\":\"VALID\"}");
+
+    assertThat(builder().productId(PRODUCT).build().quickValidate("lic-1").valid()).isTrue();
+
+    RecordedRequest request = server.takeRequest();
+    assertThat(request.getMethod()).isEqualTo("GET");
+    assertThat(request.getBody() == null || request.getBody().size() == 0).isTrue();
   }
 
   @Test
@@ -210,7 +244,6 @@ class TamgaClientHardeningTest {
           TamgaActivationRejectedException rejected = (TamgaActivationRejectedException) e;
           assertThat(rejected.code()).isEqualTo(ValidationCode.valueOf(code));
           assertThat(rejected.rolledBack()).isTrue();
-          assertThat(rejected.rollbackFailure()).isNull();
         });
 
     server.takeRequest();
@@ -243,34 +276,33 @@ class TamgaClientHardeningTest {
 
     assertThatThrownBy(() -> builder().build()
         .activateMachine(CreateMachineOptions.of("fp-1", "lic-1"), null))
-        .isInstanceOf(TamgaActivationRejectedException.class)
+        .isInstanceOf(TamgaActivationRollbackFailedException.class)
         .satisfies(e -> {
-          TamgaActivationRejectedException rejected = (TamgaActivationRejectedException) e;
-          assertThat(rejected.code()).isEqualTo(ValidationCode.SUSPENDED);
-          assertThat(rejected.rolledBack()).isFalse();
-          assertThat(rejected.rollbackFailure())
+          TamgaActivationRollbackFailedException failed =
+              (TamgaActivationRollbackFailedException) e;
+          assertThat(failed.errorCode()).isEqualTo("ACTIVATION_ROLLBACK_FAILED");
+          assertThat(failed.code()).isEqualTo(ValidationCode.SUSPENDED);
+          assertThat(failed.detail()).isEqualTo("d");
+          assertThat(failed.rollbackFailure())
               .isInstanceOf(TamgaApiException.InternalServerErrorException.class);
-          assertThat(rejected.getCause()).isSameAs(rejected.rollbackFailure());
-          assertThat(rejected.machine().id()).isEqualTo("mach-1");
-          assertThat(rejected.getMessage()).contains("could NOT be removed");
+          assertThat(failed.getCause()).isSameAs(failed.rollbackFailure());
+          assertThat(failed.machine().id()).isEqualTo("mach-1");
+          assertThat(failed.validationMeta().code()).isEqualTo(ValidationCode.SUSPENDED);
+          assertThat(failed.getMessage()).contains("could NOT be removed").contains("mach-1");
         });
   }
 
   @Test
-  void failedRollbackOfAnOverLimitVerdictIsReportedToo() throws Exception {
+  void failedRollbackOfAnOverLimitVerdictCarriesTheLimitCodeToo() throws Exception {
     enqueue(machineBody());
     enqueue(validation(PRODUCT, "TOO_MANY_MACHINES", false));
     enqueueError(500, "INTERNAL_SERVER_ERROR");
 
     assertThatThrownBy(() -> builder().build()
         .activateMachine(CreateMachineOptions.of("fp-1", "lic-1"), null))
-        .isInstanceOf(TamgaMachineOverLimitException.class)
-        .satisfies(e -> {
-          TamgaMachineOverLimitException limit = (TamgaMachineOverLimitException) e;
-          assertThat(limit.rolledBack()).isFalse();
-          assertThat(limit.rollbackFailure()).isNotNull();
-          assertThat(limit.getSuppressed()).hasSize(1);
-        });
+        .isInstanceOf(TamgaActivationRollbackFailedException.class)
+        .satisfies(e -> assertThat(((TamgaActivationRollbackFailedException) e).code())
+            .isEqualTo(ValidationCode.TOO_MANY_MACHINES));
   }
 
   @Test
@@ -307,11 +339,15 @@ class TamgaClientHardeningTest {
   // ------------------------------------------------------------- response signing (A5, B5.4)
 
   private static final JsonNode SIGNING = Vectors.load("response-signature.json");
+  private static final String VECTOR_ACCOUNT = "01936f3e-0000-7000-8000-00000000a001";
+  private static final String VECTOR_LICENSE = "01936f3e-0000-7000-8000-00000000b001";
+  private static final String VECTOR_FINGERPRINT =
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
   private TamgaClient signingClient(JsonNode vector, boolean require) {
-    String nonce = vector.get("request").get("tamga_accept_signature").asText()
+    String nonce = vector.get("request").get("headers").get("Tamga-Accept-Signature").asText()
         .replaceAll(".*nonce=\"([^\"]+)\".*", "$1");
-    return TamgaClient.builder("01936f3e-0000-7000-8000-00000000a001")
+    return TamgaClient.builder(VECTOR_ACCOUNT)
         .host(server.url("/").toString()).auth(AuthTransport.licenseKey("lic-abc"))
         .productId(SIGNING.get("expected_product_id").asText())
         .responseSigning(SigningKeySet.ofPublicKeys(SIGNING.get("public_key_b64").asText()),
@@ -329,37 +365,77 @@ class TamgaClientHardeningTest {
     server.enqueue(builder.build());
   }
 
-  private ValidationResult validateLikeTheVector(TamgaClient client, JsonNode vector) {
-    String path = vector.get("request").get("path").asText();
-    return path.endsWith("/validate-key") ? client.validateByKey("KEY-1")
-        : client.validateById("01936f3e-0000-7000-8000-00000000b001", ValidateOptions.defaults());
+  /** Makes the call the vector describes, with the scope its request body carries. */
+  private Object callLikeTheVector(TamgaClient client, JsonNode vector) {
+    JsonNode request = vector.get("request");
+    String path = request.get("path").asText();
+    Scope scope = Scope.none().withProduct(SIGNING.get("expected_product_id").asText())
+        .withFingerprint(VECTOR_FINGERPRINT);
+    if ("GET".equals(request.get("method").asText())) {
+      return client.quickValidate(VECTOR_LICENSE);
+    }
+    if (path.endsWith("/validate-key")) {
+      return client.validateByKey("TAMGA-VECTOR-KEY-0001", scope);
+    }
+    return client.validateById(VECTOR_LICENSE, ValidateOptions.defaults().withScope(scope));
   }
 
   @Test
   void everyVectorCaseGivesTheExpectedOutcomeThroughTheClient() throws Exception {
+    assertThat(SIGNING.get("cases")).hasSize(11);
     for (JsonNode vector : SIGNING.get("cases")) {
       String name = vector.get("name").asText();
+      JsonNode outcome = vector.get("outcome");
       enqueueSigned(vector);
       TamgaClient client = signingClient(vector, true);
 
-      switch (name) {
-        case "valid":
-          ValidationResult ok = validateLikeTheVector(client, vector);
-          assertThat(ok.valid()).describedAs(name).isTrue();
-          break;
-        case "valid_but_other_product":
-          ValidationResult other = validateLikeTheVector(client, vector);
-          assertThat(other.valid()).describedAs(name).isFalse();
-          assertThat(other.meta().code()).isEqualTo(ValidationCode.PRODUCT_SCOPE_MISMATCH);
-          break;
-        default:
-          assertThatThrownBy(() -> validateLikeTheVector(client, vector)).describedAs(name)
-              .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+      if ("OK".equals(outcome.get("verification").asText())) {
+        Object result = callLikeTheVector(client, vector);
+        if (outcome.get("client_scope_assertion").isNull()) {
+          boolean valid = result instanceof ValidationResult
+              ? ((ValidationResult) result).valid()
+              : ((sh.tamga.sdk.model.ValidationMeta) result).valid();
+          assertThat(valid).describedAs(name).isTrue();
+        } else {
+          ValidationResult flagged = (ValidationResult) result;
+          assertThat(flagged.valid()).describedAs(name).isFalse();
+          assertThat(flagged.meta().code().name()).describedAs(name)
+              .isEqualTo(outcome.get("client_scope_assertion").asText());
+        }
+      } else {
+        assertThatThrownBy(() -> callLikeTheVector(client, vector)).describedAs(name)
+            .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
       }
 
       RecordedRequest request = server.takeRequest();
       assertThat(request.getHeaders().get("Tamga-Accept-Signature")).describedAs(name)
-          .isEqualTo(vector.get("request").get("tamga_accept_signature").asText());
+          .isEqualTo(vector.get("request").get("headers").get("Tamga-Accept-Signature").asText());
+    }
+  }
+
+  @Test
+  void theClientSendsTheVectorRequestBodyByteForByte() throws Exception {
+    for (String name : new String[] {"valid_validate_key_with_body",
+        "valid_validate_by_id_with_body", "valid_quick_validate_no_body_flat_reply"}) {
+      JsonNode vector = null;
+      for (JsonNode candidate : SIGNING.get("cases")) {
+        if (name.equals(candidate.get("name").asText())) {
+          vector = candidate;
+        }
+      }
+      enqueueSigned(vector);
+
+      callLikeTheVector(signingClient(vector, true), vector);
+
+      RecordedRequest request = server.takeRequest();
+      JsonNode expectedBody = vector.get("request").get("body");
+      if (expectedBody.isNull()) {
+        assertThat(request.getBody() == null || request.getBody().size() == 0).describedAs(name)
+            .isTrue();
+      } else {
+        assertThat(java.util.Objects.requireNonNull(request.getBody()).utf8()).describedAs(name)
+            .isEqualTo(expectedBody.asText());
+      }
     }
   }
 
@@ -475,5 +551,13 @@ class TamgaClientHardeningTest {
     assertThatThrownBy(() -> builder().build().checkOutLicense("lic-1", null))
         .isInstanceOf(expected)
         .satisfies(e -> assertThat(((TamgaApiException) e).code()).isEqualTo(code));
+  }
+
+  @Test
+  void builderRefusesAnEmptyResponseSigningKeySetArgumentAndAcceptsCustomHttpClient() {
+    assertThatThrownBy(() -> builder().responseSigning(null, true))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(builder().httpClient(new okhttp3.OkHttpClient()).build().toString())
+        .contains("acct-123");
   }
 }

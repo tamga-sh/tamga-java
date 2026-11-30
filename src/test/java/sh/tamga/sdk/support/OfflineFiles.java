@@ -116,6 +116,13 @@ public final class OfflineFiles {
         encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2");
   }
 
+  /** A plain {@code .lic} wrapping an arbitrary signed payload, for malformed-payload tests. */
+  public static String plainPemOf(String payloadJson, Ed25519PrivateKeyParameters signer) {
+    String enc = CheckoutFixture.plainEnc(utf8(payloadJson));
+    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
+        "base64+ed25519+v2");
+  }
+
   /** Returns the codes as a list. */
   public static List<String> codes(String... codes) {
     return Arrays.asList(codes);

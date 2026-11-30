@@ -114,10 +114,21 @@ class MachineFileHardeningTest {
 
     Map<String, Object> bare = OfflineFiles.machineAttributes();
     bare.remove("license_id");
+    bare.remove("policy_id");
     assertThatThrownBy(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
         OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, MachineVerifyOptions.builder()
             .expectedLicenseId(OfflineFiles.LICENSE_ID).nowUnixSeconds(NOW).build()))
-        .isInstanceOf(TamgaCheckoutException.LicenseMismatchException.class);
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("license_id");
+    assertThatThrownBy(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
+        OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, MachineVerifyOptions.builder()
+            .expectedPolicyIds(Collections.singleton(OfflineFiles.POLICY_ID))
+            .nowUnixSeconds(NOW).build()))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("policy_id");
+    // With no expectations a stand-alone verify may leave them absent (TODO-MACH-IDS).
+    assertThatCode(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
+        OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW)).doesNotThrowAnyException();
   }
 
   @Test
@@ -186,14 +197,26 @@ class MachineFileHardeningTest {
   }
 
   @Test
-  void machineFileThatDoesNotNameItsLicenseCannotBePaired() {
+  void machineFileThatDoesNotNameItsLicenseOrPolicyCannotBePaired() {
     Map<String, Object> attrs = OfflineFiles.machineAttributes();
     attrs.remove("license_id");
 
     assertThatThrownBy(() -> OfflineCheckout.verifyLicenseAndMachine(license(false),
         machine(attrs, false), OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, keys,
         licenseOptions()))
-        .isInstanceOf(TamgaCheckoutException.LicenseMismatchException.class);
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
+  }
+
+  @Test
+  void machineFileThatDoesNotNameItsPolicyCannotBePaired() {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.remove("policy_id");
+
+    assertThatThrownBy(() -> OfflineCheckout.verifyLicenseAndMachine(license(false),
+        machine(attrs, false), OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, keys,
+        licenseOptions()))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("policy_id");
   }
 
   @Test
@@ -203,5 +226,31 @@ class MachineFileHardeningTest {
             null, false),
         machine(OfflineFiles.machineAttributes(), false), OfflineFiles.LICENSE_KEY, null, keys,
         null)).isInstanceOf(TamgaCheckoutException.class);
+  }
+
+  @Test
+  void pairHelperAcceptsTheDefaultOptionsOverload() {
+    VerifiedLicenseAndMachine pair = OfflineCheckout.verifyLicenseAndMachine(
+        OfflineFiles.licensePem(signer, OfflineFiles.licenseAttributes(), OfflineFiles.ISSUED_AT,
+            null, false),
+        OfflineFiles.machinePem(signer, OfflineFiles.machineAttributes(), OfflineFiles.ISSUED_AT,
+            null, false),
+        OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, keys);
+
+    assertThat(pair.machine().machine().groupId()).isNull();
+    assertThat(pair.machine().machine().environmentId()).isNull();
+  }
+
+  @Test
+  void machineExposesGroupAndEnvironmentIds() {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.put("group_id", "g-1");
+    attrs.put("environment_id", "e-1");
+
+    VerifiedMachineFile verified = MachineFile.parse(machine(attrs, false))
+        .verifyWithClaims(keys, OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW);
+
+    assertThat(verified.machine().groupId()).isEqualTo("g-1");
+    assertThat(verified.machine().environmentId()).isEqualTo("e-1");
   }
 }

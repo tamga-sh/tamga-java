@@ -318,6 +318,8 @@ public final class MachineFile {
       throw new TamgaCheckoutException.FingerprintMismatchException();
     }
 
+    checkBinding(machine, options);
+
     long now = options.now();
     Long expiresAt = claims.expiresAt();
     if (options.requireExpiry() && expiresAt == null) {
@@ -332,15 +334,22 @@ public final class MachineFile {
       throw new TamgaCheckoutException.LicenseFileExpiredException(expiresAt);
     }
 
-    checkBinding(machine, options);
     return result;
   }
 
   private static void checkBinding(Machine machine, MachineVerifyOptions options) {
     String expectedLicense = options.expectedLicenseId();
+    if (expectedLicense != null && machine.licenseId() == null) {
+      throw new TamgaCheckoutException.OfflineFileFormatException(
+          "The machine file carries no signed license_id, so it cannot be bound to a license.");
+    }
     if (expectedLicense != null && !expectedLicense.equals(machine.licenseId())) {
       throw new TamgaCheckoutException.LicenseMismatchException(expectedLicense,
           machine.licenseId());
+    }
+    if (options.expectedPolicyIds() != null && machine.policyId() == null) {
+      throw new TamgaCheckoutException.OfflineFileFormatException(
+          "The machine file carries no signed policy_id, so it cannot be bound to a policy.");
     }
     if (options.expectedPolicyIds() != null
         && !options.expectedPolicyIds().contains(machine.policyId())) {

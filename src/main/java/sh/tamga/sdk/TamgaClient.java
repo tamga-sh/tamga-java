@@ -18,6 +18,7 @@ import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.error.TamgaActivationRejectedException;
+import sh.tamga.sdk.error.TamgaActivationRollbackFailedException;
 import sh.tamga.sdk.error.TamgaActivationValidationException;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaMachineOverLimitException;
@@ -155,25 +156,26 @@ public final class TamgaClient {
   }
 
   /**
-   * Defence in depth for a server that ignores {@code scope}: compares the product and policy the
-   * verdict was issued for with what the caller asked about, and turns a mismatch the server
-   * reported as valid into a refusal. Never upgrades an invalid verdict, and only compares ids the
-   * response actually carries -- an absent id says nothing.
+   * Defence in depth for a server that ignores {@code scope}, and fail-closed: when the caller
+   * asked about a product (or policy), a reply whose {@code product_id} ({@code policy_id}) is
+   * absent or different is not valid for it, whatever the server said. An absent id is treated
+   * like a different one because "the reply does not say" is exactly what an old server, or a
+   * stripped response, looks like. Applies to 2xx replies only; an error reply never gets here.
    */
   private static ValidationMeta assertScope(License license, ValidationMeta meta, Scope scope) {
-    if (scope == null || license == null || meta == null) {
+    if (scope == null || meta == null) {
       return meta;
     }
-    if (scope.product() != null && license.productId() != null
-        && !scope.product().equals(license.productId())) {
+    String product = license == null ? null : license.productId();
+    if (scope.product() != null && !scope.product().equals(product)) {
       return ValidationMeta.of(meta.ts(), false,
-          "The license belongs to a different product than the one requested.",
+          "The license does not belong to the product requested.",
           ValidationCode.PRODUCT_SCOPE_MISMATCH);
     }
-    if (scope.policy() != null && license.policyId() != null
-        && !scope.policy().equals(license.policyId())) {
+    String policy = license == null ? null : license.policyId();
+    if (scope.policy() != null && !scope.policy().equals(policy)) {
       return ValidationMeta.of(meta.ts(), false,
-          "The license belongs to a different policy than the one requested.",
+          "The license does not belong to the policy requested.",
           ValidationCode.POLICY_SCOPE_MISMATCH);
     }
     return meta;
@@ -233,7 +235,6 @@ public final class TamgaClient {
   public ValidationResult validateById(String licenseId, ValidateOptions options) {
     ValidateOptions opts = options == null ? ValidateOptions.defaults() : options;
     Map<String, Object> meta = new LinkedHashMap<>();
-    meta.put("skip_touch", opts.skipTouch());
     Scope scope = effectiveScope(opts.scope());
     // An unset scope is omitted entirely rather than sent as null: the server treats a present
     // key as a constraint to evaluate. The emptiness test is on the rendered map, not on
@@ -243,6 +244,8 @@ public final class TamgaClient {
     if (scopeMap != null && !scopeMap.isEmpty()) {
       meta.put("scope", scopeMap);
     }
+    // After the scope, so the bytes match the shared response-signature vectors exactly.
+    meta.put("skip_touch", opts.skipTouch());
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("meta", meta);
     JsonNode root = transport.postJsonVerified(
@@ -255,6 +258,12 @@ public final class TamgaClient {
    *
    * <p>This is the one endpoint whose response is <b>flat</b>: there is no {@code data} envelope
    * and no license resource, just the four validation fields at the top level.
+   *
+   * <p><b>This call is not product-bound.</b> It cannot carry a {@code scope}, and its flat reply
+   * has no {@code product_id} for the client-side scope assertion to check, so a product pin set
+   * with {@link Builder#productId(String)} has no effect on it. A client with a product pin, or
+   * any explicit scope, must use {@link #validateById}, which sends the scope and checks the
+   * answer. When response signing is configured the reply's signature is still verified.
    *
    * <p><b>This does touch the license.</b> It writes {@code last_validated_at} -- unless the
    * request carries an {@code Origin} header, in which case the server skips the write entirely.
@@ -652,13 +661,14 @@ public final class TamgaClient {
    * retry validation or delete it. This matches {@code tamga-go}.
    *
    * @throws TamgaMachineOverLimitException if the license is over a policy limit, whether the
-   *     server said so at creation or at validation. No machine row survives in either case unless
-   *     {@code rollbackFailure()} says the delete failed; the exception carries the validation meta
-   *     so the caller can tell which limit was exceeded.
+   *     server said so at creation or at validation. No machine row survives in either case; the
+   *     exception carries the validation meta so the caller can tell which limit was exceeded.
    * @throws TamgaActivationRejectedException if the validation verdict is anything but {@code
    *     VALID} and not an over-limit code -- suspended, expired, another product or policy, a
-   *     missing entitlement. The machine is deleted first; if that fails the exception carries
-   *     the failure and the machine that may still hold a seat.
+   *     missing entitlement. The machine is deleted first.
+   * @throws TamgaActivationRollbackFailedException if the verdict refused the activation and the
+   *     delete of the machine also failed; it carries both, and the machine that may still hold a
+   *     seat.
    * @throws TamgaActivationValidationException if the validation call itself failed. The machine
    *     still exists and is carried on the exception.
    */
@@ -748,15 +758,16 @@ public final class TamgaClient {
       if (limit) {
         throw new TamgaMachineOverLimitException(meta, false, null);
       }
-      throw new TamgaActivationRejectedException(meta, machine, false, null);
+      throw new TamgaActivationRejectedException(meta, machine, false);
     }
     RuntimeException rollbackFailure = rollBack(machine);
-    if (limit) {
-      throw new TamgaMachineOverLimitException(meta, rollbackFailure == null, null,
-          rollbackFailure);
+    if (rollbackFailure != null) {
+      throw new TamgaActivationRollbackFailedException(meta, machine, rollbackFailure);
     }
-    throw new TamgaActivationRejectedException(meta, machine, rollbackFailure == null,
-        rollbackFailure);
+    if (limit) {
+      throw new TamgaMachineOverLimitException(meta);
+    }
+    throw new TamgaActivationRejectedException(meta, machine, true);
   }
 
   /**

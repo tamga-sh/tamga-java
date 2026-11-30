@@ -226,8 +226,8 @@ public final class LicenseFile {
   /**
    * As {@link #verifyWithClaims(SigningKeySet, String, long)}, with the full set of requirements.
    * The checks run in a fixed order: signature, encryption requirement, decryption, payload shape,
-   * license-key match, {@code exp}/{@code iat}, product/policy, license state, entitlements.
-   * Failures before the license-key match never expose the payload.
+   * license-key match, product/policy, {@code exp}/{@code iat}, license state, entitlements.
+   * Failures up to and including the product/policy check never expose the license or claims.
    */
   public VerifiedLicenseFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       LicenseVerifyOptions options) {
@@ -308,6 +308,11 @@ public final class LicenseFile {
       throw new TamgaCheckoutException.LicenseKeyMismatchException();
     }
 
+    // Product and policy come BEFORE anything about time or state, so that an expired or suspended
+    // file of another product is reported as the other product's, and never hands the caller that
+    // product's license through an error that carries it.
+    checkProductAndPolicy(license, options);
+
     long now = options.now();
     Long exp = claims.expiresAt();
     if (options.requireExpiry() && exp == null) {
@@ -323,7 +328,6 @@ public final class LicenseFile {
       throw new TamgaCheckoutException.LicenseFileExpiredException(exp, license, claims);
     }
 
-    checkProductAndPolicy(license, options);
     if (options.enforceLicenseState()) {
       checkLicenseState(license, claims, now);
     }

@@ -25,21 +25,36 @@ class SelfSignedResponseTest {
   private final SigningKeySet keys = OfflineFiles.keySetOf(signer);
 
   private void verifySigned(String body) {
+    verifySigned(body, null);
+  }
+
+  /** Signs {@code body}; with a request body the five-component form covers its digest too. */
+  private void verifySigned(String body, byte[] requestBody) {
+    verifySigned(body, requestBody, keys.keyIds().get(0));
+  }
+
+  private void verifySigned(String body, byte[] requestBody, String keyId) {
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
     String digest = ResponseSignatureVerifier.sha256Digest(bytes);
-    String keyId = keys.keyIds().get(0);
-    String params = "(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created="
-        + CREATED + ";keyid=\"" + keyId + "\";alg=\"ed25519\";nonce=\"" + NONCE + "\"";
+    String covered = requestBody == null ? ""
+        : " \"content-digest\";req";
+    String params = "(\"@status\" \"content-digest\" \"@method\";req \"@path\";req"
+        + covered + ");created=" + CREATED + ";keyid=\"" + keyId + "\";alg=\"ed25519\";nonce=\""
+        + NONCE + "\"";
     String base = "\"@status\": 200\n\"content-digest\": " + digest + "\n\"@method\";req: POST\n"
-        + "\"@path\";req: " + PATH + "\n\"@signature-params\": " + params;
+        + "\"@path\";req: " + PATH + "\n"
+        + (requestBody == null ? ""
+            : "\"content-digest\";req: " + ResponseSignatureVerifier.sha256Digest(requestBody)
+                + "\n")
+        + "\"@signature-params\": " + params;
     Ed25519Signer ed = new Ed25519Signer();
     ed.init(true, signer);
     byte[] message = base.getBytes(StandardCharsets.UTF_8);
     ed.update(message, 0, message.length);
     String signature = "sig1=:" + Base64.getEncoder().encodeToString(ed.generateSignature()) + ":";
 
-    ResponseSignatureVerifier.verify(keys, "post", PATH, NONCE, 200, digest, "sig1=" + params,
-        signature, bytes);
+    ResponseSignatureVerifier.verify(keys, "post", PATH, requestBody, NONCE, 200, digest,
+        "sig1=" + params, signature, bytes);
   }
 
   @Test
@@ -86,5 +101,32 @@ class SelfSignedResponseTest {
   void anEmptyBodyIsRefused() {
     assertThatThrownBy(() -> verifySigned(""))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+  }
+
+  @Test
+  void bodyBoundReplyVerifiesWhenTheRequestBodyIsTheOneSent() {
+    byte[] sent = "{\"key\":\"K\"}".getBytes(StandardCharsets.UTF_8);
+
+    assertThatCode(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", sent))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void keyIdNotInTheSetIsStillTriedAgainstEveryKey() {
+    // The response names a kid this set does not hold; the signature is good under the one key it
+    // does hold, so it verifies -- the kid only orders the search.
+    assertThatCode(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", null,
+        "0123456789abcdef")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void signatureThatIsNotValidBase64IsRefused() {
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys, "POST", PATH, null, NONCE, 200,
+        ResponseSignatureVerifier.sha256Digest(new byte[] {1}),
+        "sig1=(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created=1;"
+            + "keyid=\"0123456789abcdef\";alg=\"ed25519\";nonce=\"" + NONCE + "\"",
+        "sig1=:A==:", new byte[] {1}))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("base64");
   }
 }

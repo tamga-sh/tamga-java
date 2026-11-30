@@ -14,6 +14,8 @@ class ResponseSignatureEdgeCaseTest {
 
   private static final JsonNode GOOD = Vectors.load("response-signature.json").get("cases").get(0);
   private static final String NONCE = "q3JpX0dLm9wT2fV8aZcE1uYbN4sRhK7d";
+  private static final byte[] REQUEST_BODY =
+      GOOD.get("request").get("body").asText().getBytes(StandardCharsets.UTF_8);
   private static final String PATH = GOOD.get("request").get("path").asText();
   private static final String DIGEST =
       GOOD.get("response").get("headers").get("Content-Digest").asText();
@@ -31,8 +33,8 @@ class ResponseSignatureEdgeCaseTest {
 
   private static void verify(SigningKeySet keys, String path, String digest, String input,
       String signature, byte[] body) {
-    ResponseSignatureVerifier.verify(keys, "POST", path, NONCE, 200, digest, input, signature,
-        body);
+    ResponseSignatureVerifier.verify(keys, "POST", path, REQUEST_BODY, NONCE, 200, digest, input,
+        signature, body);
   }
 
   private static void assertInvalid(Runnable call) {
@@ -76,6 +78,22 @@ class ResponseSignatureEdgeCaseTest {
 
     assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, SIGNATURE, notJson));
     assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, SIGNATURE, noTs));
+  }
+
+  @Test
+  void differentRequestBodyThanTheOneSentFailsTheSignature() {
+    byte[] stripped = "{\"key\":\"TAMGA-VECTOR-KEY-0001\"}".getBytes(StandardCharsets.UTF_8);
+
+    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, stripped, NONCE,
+        200, DIGEST, INPUT, SIGNATURE, BODY));
+  }
+
+  @Test
+  void bodylessRequestExpectsTheFourComponentForm() {
+    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, null, NONCE, 200,
+        DIGEST, INPUT, SIGNATURE, BODY));
+    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, new byte[0], NONCE,
+        200, DIGEST, INPUT, SIGNATURE, BODY));
   }
 
   @Test

@@ -328,4 +328,137 @@ class LicenseVerifyOptionsTest {
     assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, null, options().build()))
         .isInstanceOf(TamgaCheckoutException.class);
   }
+
+  // ---------------------------------------------------------------- check order (B3)
+
+  @Test
+  void expiredFileOfAnotherProductIsProductMismatchNotAnExpiry() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("product_id", OfflineFiles.OTHER_PRODUCT_ID);
+    String pem = plain(attrs, NOW - 1000);
+
+    assertThatThrownBy(() -> verify(pem,
+        options().expectedProductId(OfflineFiles.PRODUCT_ID).build()))
+        .isInstanceOf(TamgaCheckoutException.ProductMismatchException.class)
+        .isNotInstanceOf(TamgaCheckoutException.LicenseFileExpiredException.class);
+  }
+
+  @Test
+  void suspendedFileOfAnotherProductIsProductMismatchNotSuspension() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("product_id", OfflineFiles.OTHER_PRODUCT_ID);
+    attrs.put("suspended", true);
+
+    assertThatThrownBy(() -> verify(plain(attrs, null),
+        options().expectedProductId(OfflineFiles.PRODUCT_ID).build()))
+        .isInstanceOf(TamgaCheckoutException.ProductMismatchException.class);
+  }
+
+  @Test
+  void expiredAndSuspendedFilesOfAnotherPolicyArePolicyMismatches() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("policy_id", OfflineFiles.OTHER_POLICY_ID);
+    attrs.put("suspended", true);
+    List<String> allowed = Collections.singletonList(OfflineFiles.POLICY_ID);
+
+    assertThatThrownBy(() -> verify(plain(attrs, NOW - 1000),
+        options().expectedPolicyIds(allowed).build()))
+        .isInstanceOf(TamgaCheckoutException.PolicyMismatchException.class);
+  }
+
+  @Test
+  void iatInTheFutureOfAnotherProductIsStillProductMismatch() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("product_id", OfflineFiles.OTHER_PRODUCT_ID);
+
+    assertThatThrownBy(() -> verify(plain(attrs, null), LicenseVerifyOptions.builder()
+        .expectedProductId(OfflineFiles.PRODUCT_ID)
+        .nowUnixSeconds(OfflineFiles.ISSUED_AT - 3600).build()))
+        .isInstanceOf(TamgaCheckoutException.ProductMismatchException.class);
+  }
+
+  // ---------------------------------------------------------------- entitlements are exact
+
+  @Test
+  void requiredEntitlementsAreCaseSensitive() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("entitlements", Collections.singletonList("pro"));
+
+    assertThatThrownBy(() -> verify(plain(attrs, null),
+        options().requiredEntitlements(Collections.singletonList("Pro")).build()))
+        .isInstanceOf(TamgaCheckoutException.EntitlementsMissingException.class)
+        .satisfies(e -> assertThat(
+            ((TamgaCheckoutException.EntitlementsMissingException) e).missing())
+            .containsExactly("Pro"));
+  }
+
+  // ---------------------------------------------------------------- option plumbing
+
+  @Test
+  void builderRoundTripsAndClockIsUsedForEveryTimeCheck() {
+    LicenseVerifyOptions base = LicenseVerifyOptions.builder()
+        .expectedProductId(OfflineFiles.PRODUCT_ID)
+        .expectedPolicyIds(Collections.singletonList(OfflineFiles.POLICY_ID))
+        .requiredEntitlements(Collections.singletonList("API")).requireEncrypted(true)
+        .requireExpiry(true).enforceLicenseState(false).clock(() -> NOW).build();
+
+    LicenseVerifyOptions copy = base.toBuilder().build();
+
+    assertThat(copy.expectedProductId()).isEqualTo(OfflineFiles.PRODUCT_ID);
+    assertThat(copy.expectedPolicyIds()).containsExactly(OfflineFiles.POLICY_ID);
+    assertThat(copy.requiredEntitlements()).containsExactly("API");
+    assertThat(copy.requireEncrypted()).isTrue();
+    assertThat(copy.requireExpiry()).isTrue();
+    assertThat(copy.enforceLicenseState()).isFalse();
+    assertThat(LicenseVerifyOptions.defaults().expectedPolicyIds()).isNull();
+    assertThat(LicenseVerifyOptions.defaults().requiredEntitlements()).isNull();
+    assertThatThrownBy(() -> LicenseVerifyOptions.builder().clock(null))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void machineOptionsExposeTheirSettings() {
+    MachineVerifyOptions options = MachineVerifyOptions.builder().requireEncrypted(true)
+        .requireExpiry(true).expectedLicenseId("l")
+        .expectedPolicyIds(Collections.singletonList("p")).clock(() -> NOW).build();
+
+    assertThat(options.requireEncrypted()).isTrue();
+    assertThat(options.requireExpiry()).isTrue();
+    assertThat(options.expectedLicenseId()).isEqualTo("l");
+    assertThat(options.expectedPolicyIds()).containsExactly("p");
+    assertThat(MachineVerifyOptions.defaults().expectedPolicyIds()).isNull();
+    assertThatThrownBy(() -> MachineVerifyOptions.builder().clock(null))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void verifyAndDecryptTakesOptionsAndReturnsTheVerifiedFile() {
+    VerifiedLicenseFile verified = LicenseFile.parse(plain(OfflineFiles.licenseAttributes(), null))
+        .verifyAndDecrypt(keys, OfflineFiles.LICENSE_KEY, options().build());
+
+    assertThat(verified.license().productId()).isEqualTo(OfflineFiles.PRODUCT_ID);
+    assertThat(verified.claims().id()).isEqualTo("test-jti");
+  }
+
+  @Test
+  void fileWithoutDataObjectOrWithNonBooleanSuspendedFlagIsPayloadError() {
+    Map<String, Object> attrs = OfflineFiles.licenseAttributes();
+    attrs.put("suspended", "yes");
+
+    assertThatThrownBy(() -> verify(plain(attrs, null), options().build()))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("suspended");
+    String noData = OfflineFiles.plainPemOf("{\"meta\":{\"iat\":1}}", signer);
+    assertThatThrownBy(() -> verify(noData, options().build()))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("data");
+  }
+
+  @Test
+  void errorsExposeWhatTheyWereRaisedWith() {
+    TamgaCheckoutException.ProductMismatchException mismatch =
+        new TamgaCheckoutException.ProductMismatchException("expected", "actual");
+
+    assertThat(mismatch.expectedProductId()).isEqualTo("expected");
+  }
 }

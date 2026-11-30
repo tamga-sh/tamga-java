@@ -656,6 +656,8 @@ only "some license of this account". The contract lives in
   `enforceLicenseState` defaults to **true**, so the old overloads now refuse a suspended or
   expired license. Plain `.lic` key compare, plain `.machine` fingerprint compare and the `iat`
   future check are always on and not options.
+- **Check order**: signature, encryption, decode, shape, key compare, product/policy, exp/iat,
+  license state, entitlements. Product/policy errors never carry the license.
 - **A verified `.lic` must carry `policy_id` and `product_id`** (payload error otherwise). A
   verified `.machine` is NOT required to carry `license_id`/`policy_id`: the server-produced
   fixtures in `src/test/resources/machine-file-fixtures` carry neither, so requiring them would
@@ -665,8 +667,19 @@ only "some license of this account". The contract lives in
   precedes their `exp`; `MachineFileFixtureTest` opens expired ones only at expired times.
 - **Response signing** (`TamgaClient.Builder.responseSigning`) lives in `Transport` and
   `checkout/ResponseSignatureVerifier`; the six shared vectors are in
-  `src/test/resources/vectors`. A quick-validate reply is flat, so its timestamp is read from a
-  top-level `ts` when there is no `meta.ts`.
+  `src/test/resources/vectors` (version 2, 11 cases: replace byte-for-byte, never hand-edit). The
+  signature also covers the request body: `Transport.Sent` keeps the exact bytes it sent, a body
+  means the five-component `Signature-Input` and a `"content-digest";req` base line recomputed from
+  those bytes, no body means the four-component form, and the wrong form is
+  `RESPONSE_SIGNATURE_INVALID`. Serialise a request body once; never compress it. A quick-validate
+  reply is flat, so its timestamp is read from a top-level `ts` when there is no `meta.ts`, and a
+  pinned or scoped client must use `validateById`, not `quickValidate`.
+- **The scope assertion is fail-closed**: under `scope.product`/`scope.policy` a 2xx reply whose
+  `product_id`/`policy_id` is absent OR different is `*_SCOPE_MISMATCH`. Entitlement matching in
+  `requiredEntitlements` is exact and case-sensitive.
+- **A failed rollback is `TamgaActivationRollbackFailedException`** (`ACTIVATION_ROLLBACK_FAILED`),
+  not a flag on the refusal. `TODO-MACH-IDS`: `.machine` ids are required only by the pair helper
+  and the `expected*` options until the server-produced fixtures are regenerated.
 - **Trust anchor.** A key set fetched at runtime is only trustworthy in a backend the vendor
   controls; an installed application verifies only against keys compiled into its build and never
   merges fetched keys into that set. Do not write advice to "refetch on `UnknownSigningKey`" aimed at

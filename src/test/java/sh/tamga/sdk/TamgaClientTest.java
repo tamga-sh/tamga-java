@@ -425,10 +425,14 @@ class TamgaClientTest {
     server.enqueue(new MockResponse.Builder().code(500)
         .body("{\"errors\":[{\"code\":\"INTERNAL_SERVER_ERROR\"}]}").build());
 
-    // The delete fails, but the caller still needs to learn they are over a limit.
+    // The delete fails, but the caller still needs to learn they are over a limit -- the error
+    // carries the limit verdict AND the delete failure.
     assertThatThrownBy(
         () -> client.activateMachine(CreateMachineOptions.of("fp-1", "lic-1"), null))
-        .isInstanceOf(TamgaMachineOverLimitException.class);
+        .isInstanceOf(sh.tamga.sdk.error.TamgaActivationRollbackFailedException.class)
+        .satisfies(e -> assertThat(
+            ((sh.tamga.sdk.error.TamgaActivationRollbackFailedException) e).code())
+            .isEqualTo(ValidationCode.TOO_MANY_CORES));
   }
 
   @Test
