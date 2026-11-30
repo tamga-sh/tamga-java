@@ -14,18 +14,21 @@ public final class CheckOutOptions {
   public static final int MAX_TTL_SECONDS = 31_536_000;
 
   private final Integer ttl;
-  private final boolean encrypt;
+  private final Boolean encrypt;
   private final boolean usePost;
 
-  private CheckOutOptions(Integer ttl, boolean encrypt, boolean usePost) {
+  private CheckOutOptions(Integer ttl, Boolean encrypt, boolean usePost) {
     this.ttl = ttl;
     this.encrypt = encrypt;
     this.usePost = usePost;
   }
 
-  /** Returns options accepting the server's default time-to-live, unencrypted, over GET. */
+  /**
+   * Returns options with no time-to-live over GET, with encryption left to
+   * the client: on under license-key authentication, off for a vendor token.
+   */
   public static CheckOutOptions defaults() {
-    return new CheckOutOptions(null, false, false);
+    return new CheckOutOptions(null, null, false);
   }
 
   /**
@@ -53,14 +56,28 @@ public final class CheckOutOptions {
     return new CheckOutOptions(ttl, encrypt, value);
   }
 
-  /** Returns the requested time-to-live in seconds, or {@code null} for the server default. */
+  /**
+   * Returns the requested time-to-live in seconds, or {@code null} when none was requested.
+   * Without one the file's {@code exp} is the license's own expiry, and a license with no expiry
+   * yields a file that never expires. Pass a ttl, and verify with {@code requireExpiry}, to bound
+   * an offline period.
+   */
   public Integer ttl() {
     return ttl;
   }
 
   /** Returns whether an encrypted certificate was requested. */
   public boolean encrypt() {
-    return encrypt;
+    return encrypt != null && encrypt;
+  }
+
+  /**
+   * Reports whether the caller chose {@link #withEncrypt(boolean)}. When not, {@link TamgaClient}
+   * encrypts under license-key authentication -- the server refuses a plain file there -- and
+   * leaves vendor tokens on plain.
+   */
+  public boolean isEncryptExplicit() {
+    return encrypt != null;
   }
 
   /** Returns whether the POST variant should be used. */

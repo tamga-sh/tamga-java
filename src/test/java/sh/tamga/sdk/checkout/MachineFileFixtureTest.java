@@ -29,10 +29,15 @@ import sh.tamga.sdk.support.MachineFixtures.Fixture;
 class MachineFileFixtureTest {
 
   /**
-   * Earlier than any {@code iat} the server can mint, so no fixture is ever expired relative to it.
-   * Used when a case is about something other than expiry.
+   * A time inside every valid fixture's lifetime (iat 1787279069, exp 1787282669), for cases about
+   * something other than expiry. It cannot be earlier: a file "issued" after the trusted clock is
+   * refused as {@code FileNotYetValidException}, which is what a wound-back clock looks like.
+   *
+   * <p>The three expired fixtures carry {@code exp} one hour BEFORE their {@code iat} (the server
+   * generator minted them that way), so there is no instant at which they are both issued and
+   * unexpired; they are only ever opened at times that are expired.
    */
-  private static final long BEFORE_ANY_EXPIRY = 0L;
+  private static final long INSIDE_VALIDITY = 1_787_280_000L;
 
   /** Must equal {@link LicenseFile#CLOCK_SKEW_TOLERANCE_SECONDS} -- pinned by the tests below. */
   private static final long EXPECTED_SKEW_TOLERANCE = 60L;
@@ -43,6 +48,10 @@ class MachineFileFixtureTest {
 
   static Stream<Fixture> encryptedFixtures() {
     return MachineFixtures.all().stream().filter(Fixture::encrypted);
+  }
+
+  static Stream<Fixture> validFixtures() {
+    return MachineFixtures.all().stream().filter(fixture -> !fixture.expired());
   }
 
   static Stream<Fixture> expiredFixtures() {
@@ -94,9 +103,9 @@ class MachineFileFixtureTest {
    * as two independently base64-encoded halves around a literal {@code '.'}, which is the M2 bug.
    */
   @ParameterizedTest
-  @MethodSource("fixtures")
+  @MethodSource("validFixtures")
   void verifyWithClaimsReturnsTheMachineAndItsSignedClaims(Fixture fixture) {
-    Machine.MachineWithClaims result = open(fixture, BEFORE_ANY_EXPIRY);
+    Machine.MachineWithClaims result = open(fixture, INSIDE_VALIDITY);
 
     assertThat(result.machine().fingerprint()).isEqualTo(fixture.fingerprint());
     assertThat(result.machine().id()).isNotBlank();
@@ -122,13 +131,17 @@ class MachineFileFixtureTest {
   }
 
   /**
-   * The same file that was just rejected verifies perfectly at a time before its expiry -- so the
-   * rejection above is genuinely about {@code exp} and not about a file this SDK cannot read.
+   * An expired fixture is not "valid before its expiry" the way a real expired file would be: its
+   * {@code exp} precedes its {@code iat}. A clock earlier than the issue time is therefore refused
+   * as not yet valid -- a different outcome from expiry, and not a signature or format failure.
    */
   @ParameterizedTest
   @MethodSource("expiredFixtures")
-  void expiredFileStillVerifiesBeforeItsExpiry(Fixture fixture) {
-    assertThatCode(() -> open(fixture, BEFORE_ANY_EXPIRY)).doesNotThrowAnyException();
+  void clockBeforeTheFileWasIssuedIsRefusedAsNotYetValidNotAsExpired(Fixture fixture) {
+    long beforeIssue = 1_787_275_469L;
+
+    assertThatThrownBy(() -> open(fixture, beforeIssue))
+        .isInstanceOf(TamgaCheckoutException.FileNotYetValidException.class);
   }
 
   /**
@@ -136,9 +149,9 @@ class MachineFileFixtureTest {
    * constant would give one of the two file types a different grace period than the other.
    */
   @ParameterizedTest
-  @MethodSource("fixtures")
+  @MethodSource("validFixtures")
   void expiryToleratesExactlyTheSharedClockSkewAllowanceAndNoMore(Fixture fixture) {
-    long expiresAt = open(fixture, BEFORE_ANY_EXPIRY).claims().expiresAt();
+    long expiresAt = open(fixture, INSIDE_VALIDITY).claims().expiresAt();
 
     assertThatCode(() -> open(fixture, expiresAt + EXPECTED_SKEW_TOLERANCE))
         .doesNotThrowAnyException();
@@ -157,7 +170,7 @@ class MachineFileFixtureTest {
     MachineFile file = MachineFile.parse(fixture.pem());
 
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        fixture.licenseKey(), fixture.fingerprint() + "-wrong", BEFORE_ANY_EXPIRY))
+        fixture.licenseKey(), fixture.fingerprint() + "-wrong", INSIDE_VALIDITY))
         .isInstanceOf(TamgaCheckoutException.DecryptionException.class);
   }
 
@@ -168,7 +181,7 @@ class MachineFileFixtureTest {
     MachineFile file = MachineFile.parse(fixture.pem());
 
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        "TAMGA-NOT-THE-RIGHT-KEY", fixture.fingerprint(), BEFORE_ANY_EXPIRY))
+        "TAMGA-NOT-THE-RIGHT-KEY", fixture.fingerprint(), INSIDE_VALIDITY))
         .isInstanceOf(TamgaCheckoutException.DecryptionException.class);
   }
 
@@ -185,7 +198,7 @@ class MachineFileFixtureTest {
 
     assertThat(file.verify(fixture.scheme(), fixture.publicKey())).isFalse();
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        fixture.licenseKey(), fixture.fingerprint(), BEFORE_ANY_EXPIRY))
+        fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
         .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 

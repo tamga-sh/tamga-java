@@ -644,6 +644,51 @@ source doc for the full set, including analytics/EE items that don't touch this 
   so a regression to flat decoding fails the tests rather than passing quietly. Verified, not
   assumed; do not "simplify" either decode path.
 
+## Offline binding and response signing (2026-11 hardening)
+
+One account has one signing key set shared by every product it sells, so a valid signature proves
+only "some license of this account". The contract lives in
+`../docs/plans/2026-11-30-security-hardening/00-common-contract.md`; the SDK side is:
+
+- **`LicenseVerifyOptions` / `MachineVerifyOptions`** carry what an application requires (product,
+  policy, encryption, expiry, license state, entitlements, clock). The check order is fixed and
+  documented on `LicenseFile.verifyWithClaims(SigningKeySet, String, LicenseVerifyOptions)`.
+  `enforceLicenseState` defaults to **true**, so the old overloads now refuse a suspended or
+  expired license. Plain `.lic` key compare, plain `.machine` fingerprint compare and the `iat`
+  future check are always on and not options.
+- **Check order**: signature, encryption, decode, shape, key compare, product/policy, exp/iat,
+  license state, entitlements. Product/policy errors never carry the license.
+- **A verified `.lic` must carry `policy_id` and `product_id`** (payload error otherwise). A
+  verified `.machine` is NOT required to carry `license_id`/`policy_id`: the server-produced
+  fixtures in `src/test/resources/machine-file-fixtures` carry neither, so requiring them would
+  reject every such file. `OfflineCheckout.verifyLicenseAndMachine` and the `expected*` options fail
+  on their absence instead. Re-check against a current server before tightening.
+- **Those fixtures have `exp` one hour before `iat`**, so no clock both accepts their `iat` and
+  precedes their `exp`; `MachineFileFixtureTest` opens expired ones only at expired times.
+- **Response signing** (`TamgaClient.Builder.responseSigning`) lives in `Transport` and
+  `checkout/ResponseSignatureVerifier`; the six shared vectors are in
+  `src/test/resources/vectors` (version 2, 11 cases: replace byte-for-byte, never hand-edit). The
+  signature also covers the request body: `Transport.Sent` keeps the exact bytes it sent, a body
+  means the five-component `Signature-Input` and a `"content-digest";req` base line recomputed from
+  those bytes, no body means the four-component form, and the wrong form is
+  `RESPONSE_SIGNATURE_INVALID`. Serialise a request body once; never compress it. A quick-validate
+  reply is flat, so its timestamp is read from a top-level `ts` when there is no `meta.ts`, and a
+  pinned or scoped client must use `validateById`, not `quickValidate`.
+- **The scope assertion is fail-closed**: under `scope.product`/`scope.policy` a 2xx reply whose
+  `product_id`/`policy_id` is absent OR different is `*_SCOPE_MISMATCH`. Entitlement matching in
+  `requiredEntitlements` is exact and case-sensitive.
+- **A failed rollback is `TamgaActivationRollbackFailedException`** (`ACTIVATION_ROLLBACK_FAILED`),
+  not a flag on the refusal. `TODO-MACH-IDS`: `.machine` ids are required only by the pair helper
+  and the `expected*` options until the server-produced fixtures are regenerated.
+- **Trust anchor.** A key set fetched at runtime is only trustworthy in a backend the vendor
+  controls; an installed application verifies only against keys compiled into its build and never
+  merges fetched keys into that set. Do not write advice to "refetch on `UnknownSigningKey`" aimed at
+  client applications.
+- **`activateMachine` refuses every verdict but `VALID`** (and `HEARTBEAT_NOT_STARTED`, which a
+  machine created a moment ago cannot avoid). A failed rollback delete is carried on the exception.
+- **Credentials never print**: every `AuthTransport` is a `CredentialAuth`; keep `toString()`
+  redacted when adding a transport or model with a secret.
+
 ## Testing
 
 - **JUnit 5 + AssertJ**, run via `useJUnitPlatform()`. `src/test/java/sh/tamga/sdk/` mirrors

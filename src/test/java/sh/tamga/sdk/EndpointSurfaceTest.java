@@ -697,4 +697,26 @@ class EndpointSurfaceTest {
         .hasMessageContaining("not valid JSON");
     server.takeRequest();
   }
+
+  @Test
+  void reusedMachineIsNotDeletedWhenTheVerdictRefusesTheActivation() throws Exception {
+    enqueueError(409, "FINGERPRINT_TAKEN", "That fingerprint is already registered");
+    enqueueJson(machinePage(pageMeta(1, 100, 1, 1), machineResource("mach-1", "fp-1", "ALIVE")));
+    enqueueJson("{\"data\":{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{}},"
+        + "\"meta\":{\"ts\":\"2026-08-21T10:00:00Z\",\"valid\":false,\"detail\":\"d\","
+        + "\"code\":\"SUSPENDED\"}}");
+
+    assertThatThrownBy(() -> client.activateMachine(CreateMachineOptions.of("fp-1", "lic-1"),
+        null, ActivationOptions.defaults().reuseTakenFingerprint(true)))
+        .isInstanceOf(sh.tamga.sdk.error.TamgaActivationRejectedException.class)
+        .satisfies(e -> {
+          sh.tamga.sdk.error.TamgaActivationRejectedException rejected =
+              (sh.tamga.sdk.error.TamgaActivationRejectedException) e;
+          assertThat(rejected.rolledBack()).isFalse();
+          assertThat(rejected.machine().id()).isEqualTo("mach-1");
+          assertThat(rejected.getMessage()).contains("left in place");
+        });
+    // create, search, validate: no DELETE for a row that predates this call.
+    assertThat(server.getRequestCount()).isEqualTo(3);
+  }
 }

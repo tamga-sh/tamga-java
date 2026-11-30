@@ -43,7 +43,7 @@ class LicenseFileTest {
 
     LicenseFile file = LicenseFile.parse(pem);
     byte[] publicKey = key.generatePublicKey().getEncoded();
-    License license = file.verifyAndDecrypt(publicKey, "unused-for-plain");
+    License license = file.verifyAndDecrypt(publicKey, "TAMGA-FULL-FIELDS");
 
     assertThat(license.expiry()).isNotNull();
     assertThat(license.lastValidatedAt()).isNotNull();
@@ -64,7 +64,7 @@ class LicenseFileTest {
 
     LicenseFile file = LicenseFile.parse(pem);
     byte[] publicKey = key.generatePublicKey().getEncoded();
-    License license = file.verifyAndDecrypt(publicKey, "unused-for-plain");
+    License license = file.verifyAndDecrypt(publicKey, "TAMGA-ABC-123");
 
     assertThat(license.id()).isEqualTo("lic_123");
     assertThat(license.key()).isEqualTo("TAMGA-ABC-123");

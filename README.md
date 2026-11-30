@@ -56,6 +56,7 @@ import sh.tamga.sdk.model.ValidationResult;
 
 TamgaClient client = TamgaClient.builder("YOUR-ACCOUNT-ID")
     .auth(AuthTransport.licenseKey(licenseKey))
+    .productId(productId)  // an account's keys serve every product it sells: pin yours
     .build();
 
 ValidationResult result = client.validateByKey(licenseKey);
@@ -67,12 +68,19 @@ if (!result.valid()) {
 }
 ```
 
-Activating a machine. An over-limit license is reported the same way whether the server refuses
-the create outright or lets it through and reports the limit at validation; in the second case the
-machine is deleted before the exception is thrown, so no seat is left consumed either way:
+Activating a machine. Any validation verdict short of `VALID` refuses the activation and the
+machine just created is deleted before the exception is thrown, so no seat is left consumed. An
+over-limit license is reported the same way whether the server refuses the create outright or lets
+it through and reports the limit at validation. The one exception is `HEARTBEAT_NOT_STARTED`: a
+machine created a moment ago cannot have pinged yet, so a policy that requires heartbeats says so
+for every first activation, and that verdict is not a refusal. If the cleanup delete itself fails,
+`TamgaActivationRollbackFailedException` (`ACTIVATION_ROLLBACK_FAILED`) carries both the refusal and
+the delete failure:
 
 ```java
 import sh.tamga.sdk.HeartbeatScheduler;
+import sh.tamga.sdk.error.TamgaActivationRejectedException;
+import sh.tamga.sdk.error.TamgaActivationRollbackFailedException;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaMachineOverLimitException;
 import sh.tamga.sdk.model.ActivationResult;
@@ -101,6 +109,16 @@ try {
   // No machine row survives, whichever of the two limit checks fired. The meta says which limit
   // was hit, always in validation-code terms; e.rolledBack() says whether one had to be deleted.
   showSeatLimitMessage(e.validationMeta().code());
+} catch (TamgaActivationRejectedException e) {
+  // Suspended, expired, another product or policy, a missing entitlement... e.code() says which.
+  // The machine was removed.
+  showRefusal(e.code());
+} catch (TamgaActivationRollbackFailedException e) {
+  // ACTIVATION_ROLLBACK_FAILED: refused AND the cleanup delete failed. e.code() is the refusal,
+  // e.rollbackFailure() says why the delete failed, and e.machine() names the row that may still
+  // hold a seat.
+  showRefusal(e.code());
+  retryDelete(e.machine());
 } catch (TamgaActivationValidationException e) {
   // The machine was created but could not be validated — a network blip, say.
   // It still exists, so retry validation or clean it up.
@@ -247,42 +265,167 @@ client.resetEntitlementUsage(licenseId, entitlementId);
 
 ### Verifying an offline file
 
-Verify and decrypt an offline `.lic` file that was checked out earlier. `verifyAndDecrypt` fails
-closed: a bad signature, a wrong license key, a malformed envelope and an expired file each throw a
-distinct `TamgaCheckoutException` subtype rather than returning a partially-trusted result.
+Verify and decrypt an offline `.lic` file that was checked out earlier. Verification fails closed:
+a bad signature, a wrong license key, a malformed envelope, an expired or suspended license and a
+file issued for another product each throw a distinct `TamgaCheckoutException` subtype rather than
+returning a partially-trusted result. See [Secure integration checklist](#secure-integration-checklist)
+for the options a real application should set.
 
 ```java
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
-import java.util.Base64;
 import sh.tamga.sdk.checkout.LicenseFile;
+import sh.tamga.sdk.checkout.LicenseVerifyOptions;
+import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.checkout.VerifiedLicenseFile;
 import sh.tamga.sdk.error.TamgaCheckoutException;
-import sh.tamga.sdk.model.License;
 
-public final class Quickstart {
+// Public keys compiled into the build: standard base64 of the raw 32 bytes.
+SigningKeySet keys = SigningKeySet.ofPublicKeys(CURRENT_PUBLIC_KEY, PREVIOUS_PUBLIC_KEY);
 
-  public static void main(String[] args) throws Exception {
-    // Your account's Ed25519 verify key: raw 32 bytes, distributed base64-encoded.
-    byte[] publicKey = Base64.getDecoder().decode(System.getenv("TAMGA_PUBLIC_KEY"));
-    String licenseKey = System.getenv("TAMGA_LICENSE_KEY");
+LicenseVerifyOptions options = LicenseVerifyOptions.builder()
+    .expectedProductId(PRODUCT_ID)
+    .requireEncrypted(true)
+    .requireExpiry(true)
+    .build();
 
-    String pem = new String(Files.readAllBytes(Paths.get("license.lic")), StandardCharsets.UTF_8);
+try {
+  VerifiedLicenseFile verified =
+      LicenseFile.parse(pem).verifyAndDecrypt(keys, licenseKey, options);
+  System.out.println("license " + verified.license().id());
+} catch (TamgaCheckoutException.LicenseSuspendedException e) {
+  // Authentic and suspended. e.license() carries the signed contents, e.g. for a grace period.
+} catch (TamgaCheckoutException.LicenseExpiredException e) {
+  // The license's own expiry has passed. e.license() / e.claims() are verified.
+} catch (TamgaCheckoutException.LicenseFileExpiredException e) {
+  // The file's exp passed: check out a fresh one. e.expiresAt() says when.
+} catch (TamgaCheckoutException.ProductMismatchException e) {
+  // A genuine file of another product of the same account: refuse it.
+} catch (TamgaCheckoutException.SignatureVerificationException e) {
+  // Forged or corrupted.
+} catch (TamgaCheckoutException e) {
+  System.out.println("rejected: " + e.errorCode() + " " + e.getMessage());
+}
+```
 
-    try {
-      License license = LicenseFile.parse(pem).verifyAndDecrypt(publicKey, licenseKey);
-      System.out.println("license " + license.id() + " suspended=" + license.suspended());
-      System.out.println("metadata " + license.metadata());
-    } catch (TamgaCheckoutException.LicenseFileExpiredException e) {
-      System.out.println("expired at unix " + e.expiresAt());
-    } catch (TamgaCheckoutException.SignatureVerificationException e) {
-      System.out.println("forged or corrupted file");
-    } catch (TamgaCheckoutException e) {
-      System.out.println("rejected: " + e.getMessage());
-    }
+## Secure integration checklist
+
+An account has **one** signing key set, shared by every product it sells, so a valid signature says
+only that *some* license of the account was issued. Everything else you depend on has to be asked
+for. This is the minimal correct integration:
+
+```java
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import sh.tamga.sdk.AuthTransport;
+import sh.tamga.sdk.TamgaClient;
+import sh.tamga.sdk.checkout.LicenseVerifyOptions;
+import sh.tamga.sdk.checkout.OfflineCheckout;
+import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.checkout.VerifiedLicenseAndMachine;
+import sh.tamga.sdk.proof.OfflineProofV2;
+
+/** The README's secure-integration example, kept compiling. */
+public final class SecureIntegration {
+
+  private static final String ACCOUNT_ID = "YOUR-ACCOUNT-ID";
+  private static final String PRODUCT_ID = "YOUR-PRODUCT-ID";
+
+  // Your account's public keys: standard base64 of the raw 32 bytes (these two are placeholders).
+  private static final String CURRENT_KEY = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+  private static final String PREVIOUS_KEY = "2inpWwLgD/oVZFd1+x0roiKhlDOV7qBrlOLAV7e+adA=";
+
+  // 1. Public keys compiled into the build. Never fetched at runtime and never merged with
+  //    fetched keys. Ship the next key in a release before the account rotates, and keep the
+  //    retired ones in the set.
+  private static final SigningKeySet TRUSTED_KEYS =
+      SigningKeySet.ofPublicKeys(CURRENT_KEY, PREVIOUS_KEY);
+
+  // 3 and 4. A client pinned to this product that refuses unsigned or forged verdicts.
+  static TamgaClient client(String licenseKey) {
+    return TamgaClient.builder(ACCOUNT_ID)
+        .auth(AuthTransport.licenseKey(licenseKey))
+        .productId(PRODUCT_ID)
+        .responseSigning(TRUSTED_KEYS, true)
+        .build();
+  }
+
+  // 2 and 5. One call for the pair, with the options that matter. Entitlements are gated on the
+  //          signed list, never on the unsigned `included` section.
+  static VerifiedLicenseAndMachine verifyOffline(String licensePem, String machinePem,
+      String licenseKey, String fingerprint, long trustedUnixSeconds) {
+    LicenseVerifyOptions options = LicenseVerifyOptions.builder()
+        .expectedProductId(PRODUCT_ID)
+        .requireEncrypted(true)
+        .requireExpiry(true)
+        .requiredEntitlements(Arrays.asList("EXPORT"))
+        .nowUnixSeconds(trustedUnixSeconds)
+        .build();
+    return OfflineCheckout.verifyLicenseAndMachine(
+        licensePem, machinePem, licenseKey, fingerprint, TRUSTED_KEYS, options);
+  }
+
+  // 6. A proof is only as fresh as the nonce you asked it to carry and the age you accept.
+  static void verifyProof(String proofV2, String machineId, String fingerprint, String licenseId,
+      String nonce, long trustedUnixSeconds) {
+    Map<String, Object> challenge = Collections.<String, Object>singletonMap("nonce", nonce);
+    OfflineProofV2.verify(proofV2, TRUSTED_KEYS,
+        OfflineProofV2.Expected.builder(ACCOUNT_ID, machineId, fingerprint)
+            .licenseId(licenseId)
+            .productId(PRODUCT_ID)
+            .dataset(challenge)
+            .build(),
+        Duration.ofHours(24), trustedUnixSeconds);
+  }
+
+  private SecureIntegration() {
   }
 }
 ```
+
+What each part is for:
+
+1. **Embedded public keys, never fetched at runtime.** A key set fetched at runtime is only
+   trustworthy in a backend the vendor controls. An application installed on a customer's machine
+   or site must verify only against keys compiled into your build, and must never merge fetched keys
+   into that set: merging lets a rogue host, a TLS-intercepting proxy or an edited config inject an
+   attacker's own key and sign any license. Handle rotation by shipping the new public key in a
+   release *before* rotating, and keep retired keys in the set. (`TamgaClient.signingKeySet()` and
+   `listSigningKeys()` exist for vendor tooling and backends; a license-key credential gets `403`
+   from that route anyway.) An `UnknownSigningKeyException` in an installed application means it
+   needs a release carrying the new key — not a refetch.
+2. **`OfflineCheckout.verifyLicenseAndMachine`** verifies the pair together: the machine file must
+   name the license file's license and policy and the caller's fingerprint, and
+   `requireEncrypted` covers both. `expectedProductId` is what stops another product's genuine file
+   from verifying; it is checked before the file's own expiry and state, so another product's
+   expired file is a `PRODUCT_MISMATCH`, never a license for you to inspect. `requireExpiry`
+   refuses a file that never lapses. Pass a trusted clock
+   (`nowUnixSeconds` or `clock`) rather than relying on the user's.
+3. **A product-pinned client.** `TamgaClient.Builder.productId` adds `scope.product` to every
+   validation and rejects, client-side, a reply whose product or policy id is absent or different
+   (`PRODUCT_SCOPE_MISMATCH`, `POLICY_SCOPE_MISMATCH`) even from a server that ignores `scope`.
+   It cannot run on `quickValidate`, whose flat reply has no license to check and which takes no
+   scope: a pinned or scoped client must use `validateById`.
+4. **`responseSigning(keys, true)`.** The client asks for a signature with a fresh nonce on each
+   validation call and refuses a reply that does not verify. The signature also covers the exact
+   request body the client sent (so a relay cannot strip `scope.fingerprint` or
+   `scope.entitlements` and forward the unscoped verdict): a request with a body must be answered in
+   the five-component form, one without (`quickValidate`) in the four-component form, and anything
+   else is `RESPONSE_SIGNATURE_INVALID`. With `require` set an unsigned 2xx reply is
+   `RESPONSE_SIGNATURE_MISSING`; without it, an unsigned reply is passed through unverified.
+5. **Entitlements come from the signed list.** `requiredEntitlements` checks the file's signed
+   `entitlements`; a file without the list fails closed (`ENTITLEMENTS_UNAVAILABLE`). Never gate on
+   an `included` section, which is not signed.
+6. **Offline proofs v2** are bound to a time, the license and the machine. Put a nonce of your own
+   in `dataset` and require it back, and pass a `maxAge` (`OfflineProofV2.UNLIMITED` is an
+   explicit choice, never a default).
+
+Defaults that differ from earlier releases, all on by default: a plain `.lic` whose signed key is
+not the one you supplied is `LICENSE_KEY_MISMATCH`; a `.machine` file whose fingerprint is not yours
+is `FINGERPRINT_MISMATCH`; a suspended or expired license is refused
+(`enforceLicenseState(false)` turns that off for a grace-period caller); a file issued in the
+future is `FILE_NOT_YET_VALID`; checkout under a license key requests an encrypted file; and
+`activateMachine` refuses any verdict but `VALID`.
 
 ## Machine fingerprints
 
@@ -357,9 +500,23 @@ boolean authentic = file.verify(publicKey);
 License license = file.verifyAndDecrypt(publicKey, licenseKey);
 ```
 
-`licenseKey` is only used to derive the decryption key for an encrypted file
-(`alg` = `aes-256-gcm+ed25519+v2`); it is ignored for a plain file (`alg` = `base64+ed25519+v2`),
-but is still required so both cases have the same call shape.
+`licenseKey` derives the decryption key for an encrypted file (`alg` = `aes-256-gcm+ed25519+v2`).
+For a plain file (`alg` = `base64+ed25519+v2`) it is compared, in constant time, with the `key` the
+file carries, and a different one is `LicenseKeyMismatchException` (`LICENSE_KEY_MISMATCH`): a
+plain file is readable by anyone holding it, so the signature alone says nothing about whose it
+is. **Prefer encrypted files** — set `requireEncrypted(true)` — and note a plain file carries the
+license key in the clear.
+
+The overloads taking a single `publicKey` and the ones taking a `SigningKeySet` both accept a
+`LicenseVerifyOptions`; the older overloads behave as the defaults. Besides the signature, every
+verification now checks the file's signed `iat` (a file issued in the future of the trusted clock is
+`FileNotYetValidException`, the sign of a wound-back clock), and — unless
+`enforceLicenseState(false)` — the license's own state: a suspended license is
+`LicenseSuspendedException` and an expiry more than 60 seconds past is `LicenseExpiredException`.
+Both carry the verified `License` and claims, as does `LicenseFileExpiredException`, so an
+application with a grace period can catch them and keep reading the signed limits. Every verified
+file also carries `raw()`, a copy of the whole signed payload, so a field this SDK does not model
+yet is still reachable.
 
 To read the signed claims, or to check expiry against a timestamp you trust more than the local
 clock, use `verifyWithClaims`. Passing a server-supplied Unix timestamp is the recommended defence
@@ -401,6 +558,14 @@ Machine machine = file.verifyAndDecrypt(
 machine.fingerprint();
 machine.heartbeatStatus();
 ```
+
+**Always compare the file with the machine.** A plain machine file's signature is as good on every
+machine it is copied to; the fingerprint inside it is the only thing that binds it to one. The
+verifiers therefore compare the fingerprint you pass with the signed one and throw
+`FingerprintMismatchException` (`FINGERPRINT_MISMATCH`) when they differ. To verify a license file
+and its machine file together — the recommended entry point — use
+`OfflineCheckout.verifyLicenseAndMachine`; `MachineVerifyOptions` (`requireEncrypted`,
+`requireExpiry`, `expectedLicenseId`, `expectedPolicyIds`) covers a machine file on its own.
 
 Like `.lic` files, machine files must be format **v2**: `alg` is `<encoding>+<signing-suffix>+v2`
 (`base64` or `aes-256-gcm`, crossed with `ed25519`, `ecdsa-p256`, `rsa-sha256` or
@@ -447,7 +612,8 @@ import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.checkout.VerifiedLicenseFile;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 
-// Pin the account's published keys — no network needed, and the path an embedded client has.
+// Public keys compiled into the build — no network, and the only path an installed application
+// should use. Never merge keys fetched at runtime into this set.
 SigningKeySet keys = SigningKeySet.ofPublicKeys(currentKeyBase64, previousKeyBase64);
 
 try {
@@ -458,7 +624,8 @@ try {
   verified.claims();
   verified.key().isRetired();  // authentic, but issued before the last rotation
 } catch (TamgaCheckoutException.UnknownSigningKeyException e) {
-  // NOT a forgery: the file names a key this set does not hold. Refresh the key set.
+  // NOT necessarily a forgery: the file names a key this set does not hold. For an installed
+  // application the remedy is a release that compiles the new public key in.
   e.keyId();
   e.availableKeyIds();
 } catch (TamgaCheckoutException.SignatureVerificationException e) {
@@ -474,17 +641,21 @@ Three conditions are distinguishable, all subclasses of `TamgaCheckoutException`
 
 | Condition | Meaning | What to do |
 |---|---|---|
-| `UnknownSigningKeyException` | The file names a key the set does not hold. | Refresh the key set or ship an update — the file may well be genuine. |
+| `UnknownSigningKeyException` | The file names a key the set does not hold. | Ship a release that compiles the new public key in — the file may well be genuine. A vendor-controlled backend may refetch its set; an installed application must not. |
 | `SigningKeyNotPublishedException` | The file's `kid` is `keyId("")`, so the issuing account never published a public key. A subclass of the above. | Refetching cannot help; the account's key column has to be populated server-side. |
-| `NoUsableSigningKeyException` | The set holds no usable Ed25519 key at all. | Check what was pinned or fetched. An empty *published* set marks a pre-patch server: since the API patch every account publishes its key from creation. |
+| `NoUsableSigningKeyException` | The set holds no usable Ed25519 key at all. | Check what was compiled in. |
 
 Three things are worth knowing before building on this:
 
-- **The keys do not have to come over the wire, and usually cannot.**
-  `TamgaClient.listSigningKeys()` / `signingKeySet()` read
-  `GET /v1/accounts/{accountId}/signing-keys`, which requires the `account.read` permission — a
-  license-key credential does not hold it and gets `403`. Pin the public keys instead. An offline
-  verifier that only works while it has a network is not offline.
+- **The keys must not come over the wire.** A key set fetched at runtime is only trustworthy in a
+  backend the vendor controls; an application installed on a customer's machine or site verifies
+  only against keys compiled into its build and never merges fetched keys into that set, because a
+  rogue host, a TLS-intercepting proxy or an edited config could then inject an attacker's own key
+  and sign any license. `TamgaClient.listSigningKeys()` / `signingKeySet()` read
+  `GET /v1/accounts/{accountId}/signing-keys` for vendor tooling; the route requires the
+  `account.read` permission, which a license-key credential does not hold (`403`). Rotation is
+  handled by shipping the new public key in a release *before* rotating, and keeping retired keys
+  in the set.
 - **Key sets are Ed25519-only.** Only Ed25519 keys are ever published or rotated, so
   `MachineFile`'s key-set entry points refuse an RSA- or ECDSA-signed file rather than guessing.
   Verify those with the license's own scheme and a single public key.
@@ -495,24 +666,46 @@ Three things are worth knowing before building on this:
 
 ### Offline proofs
 
-A lighter-weight "this machine is still valid" check for air-gapped environments. Proofs are always
-RSA-2048 PKCS#1 v1.5 over SHA-256, regardless of the license's scheme.
+A "this machine is still valid" check for air-gapped environments. The server returns two forms
+from `generateOfflineProof`: `OfflineProofResult.proofV2()` (Ed25519, `v2.<payload>.<signature>`,
+`null` on a server that predates it) and the older `proof()`.
 
 ```java
-import java.util.LinkedHashMap;
-import java.util.Map;
-import sh.tamga.sdk.proof.OfflineProof;
+import java.time.Duration;
+import java.util.Collections;
+import sh.tamga.sdk.proof.OfflineProofV2;
 
-Map<String, Object> dataset = new LinkedHashMap<>();
-dataset.put("seats", 5);
+OfflineProofV2.Verified verified = OfflineProofV2.verify(
+    proofV2, keys,
+    OfflineProofV2.Expected.builder(accountId, machineId, fingerprint)
+        .licenseId(licenseId)
+        .productId(PRODUCT_ID)
+        .dataset(Collections.<String, Object>singletonMap("nonce", myNonce))
+        .build(),
+    Duration.ofHours(24),
+    trustedUnixSeconds);
+```
+
+The signature covers the middle segment and is checked before it is decoded. A v2 proof is refused
+for a suspended license, for being issued in the future (`PROOF_NOT_YET_VALID`), for being older
+than `maxAge` (`PROOF_TOO_OLD`), for another product, license, machine or fingerprint, and for a
+`dataset` other than the one you require. `maxAge` is required: `OfflineProofV2.UNLIMITED` is an
+explicit choice.
+
+**The v1x0 proof is deprecated.** `OfflineProof` verifies `v1x0.<base64 signature>` over the
+account, machine and dataset with RSA-2048 PKCS#1 v1.5 — and nothing else: no issue time, no
+license binding, no license state. A proof minted once verifies for as long as the key does, for
+any product of the account. Use it only while the server has no `proof_v2`.
+
+```java
+import sh.tamga.sdk.proof.OfflineProof;
 
 boolean valid = OfflineProof.parse(proofString)
     .verify(rsaPublicKeyDer, accountId, machineId, fingerprint, dataset);
 ```
 
-`proofString` is the `meta.proof` value, shaped `v1x0.<base64 signature>`. Insertion order of
-`dataset` does not matter: the signed payload is rebuilt as canonical JSON, recursively
-key-sorted by UTF-8 byte order at every nesting level.
+Insertion order of `dataset` does not matter: the signed payload is rebuilt as canonical JSON,
+recursively key-sorted by UTF-8 byte order at every nesting level.
 
 ## Security notes
 

@@ -9,12 +9,17 @@ import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.CanonicalJson;
 
 /**
- * Machine offline proof (air-gapped verification).
+ * Machine offline proof, v1x0 form (air-gapped verification).
  *
- * <p><b>Scope note:</b> the {@code generate-offline-proof} HTTP call itself is part of {@code
- * TamgaClient}'s HTTP-facing surface and stays deferred to a future session. {@code OfflineProof}
- * below covers the proof-STRING parsing/verification this architecture pivot needed: the canonical
- * JSON signed-payload construction and RSA-2048 PKCS#1 v1.5/SHA-256 signature check.
+ * <p><b>Deprecated in favour of {@link OfflineProofV2}.</b> A v1x0 proof signs only the account,
+ * the machine and a dataset, so it has no issue time, no license binding and no license state: a
+ * proof minted once verifies for as long as the key does, for any product of the account, even
+ * after the license is suspended. Use it only while the server you talk to has no {@code
+ * meta.proof_v2}.
+ *
+ * <p>This type covers the proof-STRING parsing/verification: the canonical JSON signed-payload
+ * construction and RSA-2048 PKCS#1 v1.5/SHA-256 signature check. The {@code
+ * generate-offline-proof} call is {@code TamgaClient#generateOfflineProof}.
  *
  * <p>Proof signing is ALWAYS RSA-2048 PKCS#1 v1.5/SHA-256, regardless of the license's {@code
  * LicenseScheme} -- this type never dispatches by scheme, unlike {@code
@@ -57,6 +62,9 @@ public final class OfflineProof {
    *     remaining signature is empty.
    */
   public static OfflineProof parse(String proof) {
+    if (proof == null) {
+      throw new TamgaCheckoutException.OfflineFileFormatException("The offline proof is null.");
+    }
     if (!proof.startsWith(VERSION_PREFIX)) {
       throw new TamgaCheckoutException.UnsupportedAlgorithmException(
           "Unrecognized offline proof format: expected the '" + VERSION_PREFIX + "' prefix.");

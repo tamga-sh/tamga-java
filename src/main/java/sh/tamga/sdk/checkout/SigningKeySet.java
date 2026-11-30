@@ -17,8 +17,9 @@ import sh.tamga.sdk.model.SigningKey;
  * completely different outcomes into one error. A file signed last month, before the account
  * rotated its signing key, is authentic and its license may well still be valid -- but against the
  * current key it fails with exactly the error a forgery produces, and the caller cannot tell "my
- * key set is stale" from "this file was tampered with". The first calls for fetching the key set
- * or shipping an update; the second calls for refusing the customer. Through a key set the two are
+ * key set is stale" from "this file was tampered with". The first calls for shipping a release
+ * with the new public key (or, in a vendor backend, refetching the set); the second calls for
+ * refusing the customer. Through a key set the two are
  * {@link TamgaCheckoutException.UnknownSigningKeyException} and {@link
  * TamgaCheckoutException.SignatureVerificationException} respectively.
  *
@@ -47,6 +48,14 @@ import sh.tamga.sdk.model.SigningKey;
  * the account's Ed25519 key anyway. Verify those with {@link MachineFile#verifyWithClaims(
  * sh.tamga.sdk.model.LicenseScheme, byte[], String, String, long)} and the license's own scheme,
  * and accept that a rotation is not a distinguishable outcome for them.
+ *
+ * <p><b>Trust anchor.</b> An application installed on a customer's machine or site builds this set
+ * from public keys compiled into its build ({@link #ofPublicKeys}) and never merges keys fetched at
+ * runtime into it: a fetched set is only as trustworthy as the host that answered, and a rogue
+ * host, a TLS-intercepting proxy or an edited config would hand back the attacker's own key and
+ * let them sign any license. Rotation is handled by shipping the new public key in a release
+ * <em>before</em> rotating, and keeping retired keys in the set. Fetching ({@code
+ * TamgaClient#signingKeySet()}) is for backends the vendor controls.
  *
  * <p>Immutable and safe to share across threads -- build one per process and keep it.
  */
@@ -232,6 +241,20 @@ public final class SigningKeySet {
       }
     }
     return null;
+  }
+
+  /**
+   * Reports whether any key in the set verifies {@code signature} over {@code message}. For
+   * formats that carry no key id outside the signed bytes -- an offline proof must be verified
+   * before its payload may be read, so its {@code kid} cannot be used to pick a key.
+   */
+  public boolean verifiesWithAnyKey(byte[] message, byte[] signature) {
+    for (Entry entry : entries) {
+      if (Ed25519.verify(entry.publicKey(), message, signature)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The usable entries, in the order the set holds them. */

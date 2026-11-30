@@ -425,10 +425,14 @@ class TamgaClientTest {
     server.enqueue(new MockResponse.Builder().code(500)
         .body("{\"errors\":[{\"code\":\"INTERNAL_SERVER_ERROR\"}]}").build());
 
-    // The delete fails, but the caller still needs to learn they are over a limit.
+    // The delete fails, but the caller still needs to learn they are over a limit -- the error
+    // carries the limit verdict AND the delete failure.
     assertThatThrownBy(
         () -> client.activateMachine(CreateMachineOptions.of("fp-1", "lic-1"), null))
-        .isInstanceOf(TamgaMachineOverLimitException.class);
+        .isInstanceOf(sh.tamga.sdk.error.TamgaActivationRollbackFailedException.class)
+        .satisfies(e -> assertThat(
+            ((sh.tamga.sdk.error.TamgaActivationRollbackFailedException) e).code())
+            .isEqualTo(ValidationCode.TOO_MANY_CORES));
   }
 
   @Test
@@ -444,7 +448,8 @@ class TamgaClientTest {
     RecordedRequest request = server.takeRequest();
     assertThat(request.getMethod()).isEqualTo("GET");
     assertThat(request.getUrl().queryParameter("ttl")).isEqualTo("3600");
-    assertThat(request.getUrl().queryParameter("encrypt")).isEqualTo("false");
+    // The shared test client authenticates with a license key, which defaults to an encrypted file.
+    assertThat(request.getUrl().queryParameter("encrypt")).isEqualTo("true");
     assertThat(pem).startsWith("-----BEGIN LICENSE FILE-----");
   }
 

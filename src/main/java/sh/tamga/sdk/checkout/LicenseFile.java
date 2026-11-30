@@ -3,10 +3,14 @@ package sh.tamga.sdk.checkout;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import sh.tamga.sdk.crypto.Ed25519;
 import sh.tamga.sdk.crypto.Hkdf;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.License;
+import sh.tamga.sdk.model.LicenseFileClaims;
 import sh.tamga.sdk.model.TamgaJsonMapper;
 
 /**
@@ -130,7 +134,7 @@ public final class LicenseFile {
    *     across both cases.
    */
   public License verifyAndDecrypt(byte[] publicKey, String licenseKey) {
-    return verifyWithClaims(publicKey, licenseKey, System.currentTimeMillis() / 1000L).license();
+    return verifyWithClaims(publicKey, licenseKey, LicenseVerifyOptions.defaults()).license();
   }
 
   /**
@@ -144,16 +148,21 @@ public final class LicenseFile {
    *
    * <ul>
    *   <li>no key in the set verifies and the file names one the set does not hold -&gt; {@link
-   *       TamgaCheckoutException.UnknownSigningKeyException}: fetch the account's key set, or ship
-   *       an application update, and try again;
+   *       TamgaCheckoutException.UnknownSigningKeyException}: the application's compiled-in key
+   *       set is out of date, so ship a release carrying the new public key. (Only a backend the
+   *       vendor controls may refetch the set instead; see {@code
+   *       TamgaClient#signingKeySet()}.);
    *   <li>the file names a key the set DOES hold and the signature still fails -&gt; {@link
    *       TamgaCheckoutException.SignatureVerificationException}: refuse the file.
    * </ul>
    *
-   * <p>Build the set with {@code TamgaClient.signingKeySet()} (one call, cacheable for the life of
-   * the process) or, with no network at all, from public keys pinned in the binary via {@link
-   * SigningKeySet#ofPublicKeys}. The latter is what an embedded client has: the signing-keys route
-   * wants the {@code account.read} permission, which a license-key credential does not hold.
+   * <p><b>An application installed on a customer's machine or site builds the set from public keys
+   * compiled into its build, via {@link SigningKeySet#ofPublicKeys}, and from nothing else.</b> It
+   * must never merge keys fetched at runtime into that set -- a rogue host, a TLS-intercepting
+   * proxy or an edited config could then inject the attacker's own key and sign any license -- and
+   * the signing-keys route is closed to a license-key credential anyway. Rotation is handled by
+   * shipping the new public key in a release before rotating, keeping retired keys in the set.
+   * {@code TamgaClient.signingKeySet()} is for vendor backends.
    *
    * <p>Ordering is unchanged from the single-key path: every key in the set is checked against the
    * signature BEFORE anything inside {@code enc} is decoded, and the {@code kid} claim is read
@@ -161,7 +170,18 @@ public final class LicenseFile {
    * SigningKeySelection}.
    */
   public VerifiedLicenseFile verifyAndDecrypt(SigningKeySet signingKeys, String licenseKey) {
-    return verifyWithClaims(signingKeys, licenseKey, System.currentTimeMillis() / 1000L);
+    return verifyWithClaims(signingKeys, licenseKey, LicenseVerifyOptions.defaults());
+  }
+
+  /**
+   * As {@link #verifyAndDecrypt(SigningKeySet, String)}, applying the caller's requirements --
+   * product, policy, encryption, expiry, license state and entitlements. See {@link
+   * LicenseVerifyOptions}; this is the overload an application with more than one product on its
+   * account must use.
+   */
+  public VerifiedLicenseFile verifyAndDecrypt(SigningKeySet signingKeys, String licenseKey,
+      LicenseVerifyOptions options) {
+    return verifyWithClaims(signingKeys, licenseKey, options);
   }
 
   /**
@@ -176,10 +196,17 @@ public final class LicenseFile {
    */
   public License.LicenseWithClaims verifyWithClaims(
       byte[] publicKey, String licenseKey, long nowUnixSeconds) {
+    return verifyWithClaims(publicKey, licenseKey,
+        LicenseVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build());
+  }
+
+  /** As {@link #verifyWithClaims(byte[], String, long)}, with the full set of requirements. */
+  public License.LicenseWithClaims verifyWithClaims(
+      byte[] publicKey, String licenseKey, LicenseVerifyOptions options) {
     if (!verify(publicKey)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
-    return decodeVerified(licenseKey, nowUnixSeconds);
+    return decodeVerified(licenseKey, options);
   }
 
   /**
@@ -192,6 +219,18 @@ public final class LicenseFile {
    */
   public VerifiedLicenseFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       long nowUnixSeconds) {
+    return verifyWithClaims(signingKeys, licenseKey,
+        LicenseVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build());
+  }
+
+  /**
+   * As {@link #verifyWithClaims(SigningKeySet, String, long)}, with the full set of requirements.
+   * The checks run in a fixed order: signature, encryption requirement, decryption, payload shape,
+   * license-key match, product/policy, {@code exp}/{@code iat}, license state, entitlements.
+   * Failures up to and including the product/policy check never expose the license or claims.
+   */
+  public VerifiedLicenseFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
+      LicenseVerifyOptions options) {
     requireSupportedAlg();
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
@@ -202,8 +241,8 @@ public final class LicenseFile {
         publicKey -> signature != null && Ed25519.verify(publicKey, message, signature),
         () -> unverifiedKeyId(licenseKey));
 
-    License.LicenseWithClaims result = decodeVerified(licenseKey, nowUnixSeconds);
-    return new VerifiedLicenseFile(result.license(), result.claims(), entry.key());
+    License.LicenseWithClaims result = decodeVerified(licenseKey, options);
+    return new VerifiedLicenseFile(result.license(), result.claims(), entry.key(), result.raw());
   }
 
   /**
@@ -220,15 +259,25 @@ public final class LicenseFile {
   }
 
   /**
-   * Decodes, decrypts and expiry-checks the payload of a file whose signature has ALREADY
-   * verified. Never call this on unverified bytes.
+   * Decodes, decrypts and checks the payload of a file whose signature has ALREADY verified. Never
+   * call this on unverified bytes.
    */
-  private License.LicenseWithClaims decodeVerified(String licenseKey, long nowUnixSeconds) {
+  private License.LicenseWithClaims decodeVerified(String licenseKey,
+      LicenseVerifyOptions options) {
+    boolean encrypted = ALG_ENCRYPTED.equals(certificate.alg);
+    if (options.requireEncrypted() && !encrypted) {
+      throw new TamgaCheckoutException.EncryptionRequiredException();
+    }
+
     byte[] payloadBytes =
         Base64Codec.decodeOrThrow(certificate.enc, "License file 'enc' is not valid base64.");
 
     byte[] jsonBytes;
-    if (ALG_ENCRYPTED.equals(certificate.alg)) {
+    if (encrypted) {
+      if (licenseKey == null) {
+        throw new TamgaCheckoutException(
+            "The license key is required to decrypt an encrypted license file.");
+      }
       byte[] key = Hkdf.deriveLicenseFileKey(licenseKey);
       jsonBytes = EncryptedPayloadDecryptor.decrypt(payloadBytes, key, "Encrypted license file");
     } else if (ALG_PLAIN.equals(certificate.alg)) {
@@ -248,14 +297,86 @@ public final class LicenseFile {
           "License file payload JSON is malformed: " + e.getMessage(), e);
     }
 
-    // The signature proves the file is authentic. It does not prove it is still valid -- that is
-    // this check, and skipping it is what made v1 files permanent.
-    Long exp = result.claims().expiresAt();
-    if (exp != null && nowUnixSeconds - CLOCK_SKEW_TOLERANCE_SECONDS > exp) {
-      throw new TamgaCheckoutException.LicenseFileExpiredException(exp);
+    License license = result.license();
+    LicenseFileClaims claims = result.claims();
+
+    // A plain file is readable by anyone, so the signature alone does not say it was issued to the
+    // key the caller holds. The comparison is constant time: the file's key is the credential.
+    if (!encrypted && licenseKey != null && license.key() != null
+        && !MessageDigest.isEqual(license.key().getBytes(StandardCharsets.UTF_8),
+            licenseKey.getBytes(StandardCharsets.UTF_8))) {
+      throw new TamgaCheckoutException.LicenseKeyMismatchException();
     }
 
+    // Product and policy come BEFORE anything about time or state, so that an expired or suspended
+    // file of another product is reported as the other product's, and never hands the caller that
+    // product's license through an error that carries it.
+    checkProductAndPolicy(license, options);
+
+    long now = options.now();
+    Long exp = claims.expiresAt();
+    if (options.requireExpiry() && exp == null) {
+      throw new TamgaCheckoutException.ExpiryRequiredException();
+    }
+    // A file "issued" in the future is what a wound-back clock looks like.
+    if (claims.issuedAt() > now + CLOCK_SKEW_TOLERANCE_SECONDS) {
+      throw new TamgaCheckoutException.FileNotYetValidException(claims.issuedAt(), now);
+    }
+    // The signature proves the file is authentic. It does not prove it is still valid -- that is
+    // this check, and skipping it is what made v1 files permanent.
+    if (exp != null && now - CLOCK_SKEW_TOLERANCE_SECONDS > exp) {
+      throw new TamgaCheckoutException.LicenseFileExpiredException(exp, license, claims);
+    }
+
+    if (options.enforceLicenseState()) {
+      checkLicenseState(license, claims, now);
+    }
+    checkEntitlements(license, options);
     return result;
+  }
+
+  private static void checkProductAndPolicy(License license, LicenseVerifyOptions options) {
+    String expectedProduct = options.expectedProductId();
+    if (expectedProduct != null && !expectedProduct.equals(license.productId())) {
+      throw new TamgaCheckoutException.ProductMismatchException(expectedProduct,
+          license.productId());
+    }
+    if (options.expectedPolicyIds() != null
+        && !options.expectedPolicyIds().contains(license.policyId())) {
+      throw new TamgaCheckoutException.PolicyMismatchException("The file was issued under policy '"
+          + license.policyId() + "', which is not one of the expected policies.",
+          license.policyId());
+    }
+  }
+
+  private static void checkLicenseState(License license, LicenseFileClaims claims, long now) {
+    if (license.suspended()) {
+      throw new TamgaCheckoutException.LicenseSuspendedException(license, claims);
+    }
+    if (license.expiry() != null
+        && license.expiry().getEpochSecond() + CLOCK_SKEW_TOLERANCE_SECONDS < now) {
+      throw new TamgaCheckoutException.LicenseExpiredException(license, claims);
+    }
+  }
+
+  private static void checkEntitlements(License license, LicenseVerifyOptions options) {
+    List<String> required = options.requiredEntitlements();
+    if (required == null || required.isEmpty()) {
+      return;
+    }
+    List<String> present = license.entitlements();
+    if (present == null) {
+      throw new TamgaCheckoutException.EntitlementsUnavailableException();
+    }
+    List<String> missing = new ArrayList<>();
+    for (String code : required) {
+      if (!present.contains(code) && !missing.contains(code)) {
+        missing.add(code);
+      }
+    }
+    if (!missing.isEmpty()) {
+      throw new TamgaCheckoutException.EntitlementsMissingException(missing);
+    }
   }
 
   /**
@@ -276,6 +397,9 @@ public final class LicenseFile {
       }
       byte[] jsonBytes = payloadBytes;
       if (ALG_ENCRYPTED.equals(certificate.alg)) {
+        if (licenseKey == null) {
+          return null;
+        }
         jsonBytes = EncryptedPayloadDecryptor.decrypt(payloadBytes,
             Hkdf.deriveLicenseFileKey(licenseKey), "Encrypted license file");
       }

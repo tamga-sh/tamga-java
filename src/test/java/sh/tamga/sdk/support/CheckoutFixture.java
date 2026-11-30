@@ -26,6 +26,10 @@ import sh.tamga.sdk.crypto.AesGcm;
  */
 public final class CheckoutFixture {
 
+  /** The product and policy every license payload built here belongs to. */
+  public static final String PRODUCT_ID = "01936f3e-0000-7000-8000-00000000d001";
+  public static final String POLICY_ID = "01936f3e-0000-7000-8000-00000000c001";
+
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private CheckoutFixture() {
@@ -163,7 +167,8 @@ public final class CheckoutFixture {
     String expField = exp == null ? "" : ",\"exp\":" + exp;
     String kidField = kid == null ? "" : ",\"kid\":\"" + kid + "\"";
     String json = "{\"data\":{\"id\":\"lic_123\",\"type\":\"licenses\",\"attributes\":{"
-        + "\"key\":\"" + key + "\",\"suspended\":false}},"
+        + "\"key\":\"" + key + "\",\"suspended\":false,"
+        + "\"policy_id\":\"" + POLICY_ID + "\",\"product_id\":\"" + PRODUCT_ID + "\"}},"
         + "\"meta\":{\"iat\":1767225600,\"jti\":\"test-jti\""
         + kidField + expField + "}}";
     return json.getBytes(StandardCharsets.UTF_8);
@@ -176,6 +181,7 @@ public final class CheckoutFixture {
   public static byte[] fullLicensePayloadJson(String key) {
     String json = "{\"data\":{\"id\":\"lic_123\",\"type\":\"licenses\",\"attributes\":{"
         + "\"key\":\"" + key + "\",\"suspended\":false,"
+        + "\"policy_id\":\"" + POLICY_ID + "\",\"product_id\":\"" + PRODUCT_ID + "\","
         + "\"expiry\":\"2027-01-01T00:00:00Z\","
         + "\"last_validated_at\":\"2026-08-01T12:00:00.500Z\","
         + "\"last_check_in_at\":\"2026-07-15T09:30:00Z\","
