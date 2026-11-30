@@ -13,8 +13,8 @@ plugins {
     `java-library`
     checkstyle
     jacoco
-    id("com.github.spotbugs") version "6.5.11"
-    id("com.palantir.git-version") version "5.0.0"
+    id("com.github.spotbugs") version "6.5.15"
+    id("com.palantir.git-version") version "5.2.0"
     id("com.vanniktech.maven.publish") version "0.37.0"
     signing
 }
@@ -107,7 +107,7 @@ dependencies {
     // "jdk18on" means "JDK 1.8 and onward" (BouncyCastle's own naming
     // convention for their current general-purpose artifact line) -- covers
     // this module's Java 11 target.
-    api("org.bouncycastle:bcprov-jdk18on:1.85.2")
+    api("org.bouncycastle:bcprov-jdk18on:1.87")
 
     // --- Transport ---
     // Hand-rolled HTTP transport on OkHttp. `implementation`, not `api`: no OkHttp type appears
@@ -118,32 +118,32 @@ dependencies {
     //
     // OkHttp rather than java.net.http.HttpClient: this SDK is documented as running on Android
     // (README "Known gaps"), and java.net.http does not exist on Android at any API level.
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     // --- JSON ---
     // `FAIL_ON_UNKNOWN_PROPERTIES = false` config (forward-compat with server
     // additions) lives in TamgaJsonMapper, shared by the checkout/proof
     // offline-decode path and (eventually) TamgaClient's response mapping.
-    api("com.fasterxml.jackson.core:jackson-databind:2.22.2")
+    api("com.fasterxml.jackson.core:jackson-databind:2.22.4")
     // Optional<T> (de)serialization support for model fields that are
     // genuinely absent-vs-null on the wire (see ecc:java-coding-standards on
     // Optional usage — fields, not method params).
-    api("com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.22.2")
+    api("com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.22.4")
     // Instant/OffsetDateTime (de)serialization -- jackson-databind alone does
     // not understand java.time types.
-    api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.2")
+    api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
 
     // --- Test (test scope only) ---
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.assertj:assertj-core:3.27.7")
-    testImplementation("org.mockito:mockito-core:5.23.0")
-    testImplementation("org.mockito:mockito-junit-jupiter:5.23.0")
+    testImplementation("org.mockito:mockito-core:5.25.0")
+    testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
     // A real loopback HTTP server for transport/client tests, mirroring how tamga-go tests its
     // client against net/http/httptest rather than a mocked round-tripper: the request actually
     // goes over a socket, so header construction, URL escaping and retry behaviour are exercised
     // end to end instead of asserted against a stub.
-    testImplementation("com.squareup.okhttp3:mockwebserver3-junit5:5.5.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver3-junit5:5.5.1")
 }
 
 tasks.test {
@@ -162,7 +162,7 @@ tasks.jacocoTestReport {
 jacoco {
     // Matches the CI-enforced gate documented in this repo's CLAUDE.md "Testing"
     // section.
-    toolVersion = "0.8.12"
+    toolVersion = "0.8.16"
 }
 
 tasks.jacocoTestCoverageVerification {
