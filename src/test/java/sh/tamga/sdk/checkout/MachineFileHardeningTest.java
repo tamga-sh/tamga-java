@@ -195,4 +195,13 @@ class MachineFileHardeningTest {
         licenseOptions()))
         .isInstanceOf(TamgaCheckoutException.LicenseMismatchException.class);
   }
+
+  @Test
+  void thePairHelperRequiresFingerprintAndAcceptsDefaultOptions() {
+    assertThatThrownBy(() -> OfflineCheckout.verifyLicenseAndMachine(
+        OfflineFiles.licensePem(signer, OfflineFiles.licenseAttributes(), OfflineFiles.ISSUED_AT,
+            null, false),
+        machine(OfflineFiles.machineAttributes(), false), OfflineFiles.LICENSE_KEY, null, keys,
+        null)).isInstanceOf(TamgaCheckoutException.class);
+  }
 }
