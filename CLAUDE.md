@@ -77,7 +77,7 @@ bytes explicitly, never relying on `String.compareTo()`/`TreeMap`'s natural orde
 tamga-java/
 ├── settings.gradle.kts                     # rootProject.name = "tamga-sdk", single module
 ├── build.gradle.kts                        # group = "sh.tamga", artifactId = "tamga-sdk"
-├── gradle/wrapper/                         # pinned Gradle wrapper (9.7.0; build JDK = Temurin 17)
+├── gradle/wrapper/                         # pinned Gradle wrapper (9.9.3; build JDK = Temurin 17)
 ├── config/
 │   ├── checkstyle/google_checks.xml        # Google Java Style, wired via the checkstyle plugin
 │   └── spotbugs/exclude.xml                # near-empty; see file header before adding excludes
@@ -685,7 +685,7 @@ source doc for the full set, including analytics/EE items that don't touch this 
   version of the Java Runtime". `checkstyle.toolVersion` is pinned to **12.3.1** in
   `build.gradle.kts` for exactly this reason — verified locally, not a guess. Don't bump it past
   the 12.x line without also reconsidering the JDK 17 toolchain pin (or bumping both together
-  deliberately). The Gradle wrapper itself is pinned to **9.7.0**, one line above the minimum
+  deliberately). The Gradle wrapper itself is pinned to **9.9.3**, well above the minimum
   needed for `com.vanniktech.maven.publish` 0.37.0's Maven-publish integration (an older 8.11.x
   wrapper fails at configuration time with `Unresolved reference` / missing `ProjectLayout` APIs)
   — bumping the `vanniktech` plugin version may require bumping the wrapper again; check both
