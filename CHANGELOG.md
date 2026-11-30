@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/tamga-sh/tamga-java/compare/v1.5.0...v1.5.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* repair the CheckOutOptions javadoc reference and run javadoc in check ([#64](https://github.com/tamga-sh/tamga-java/issues/64)) ([e73e675](https://github.com/tamga-sh/tamga-java/commit/e73e67525dc6b05119c4227f7ec71bc51be4baab))
+
 ## [1.5.0](https://github.com/tamga-sh/tamga-java/compare/v1.4.5...v1.5.0) (2026-11-30)
 
 
