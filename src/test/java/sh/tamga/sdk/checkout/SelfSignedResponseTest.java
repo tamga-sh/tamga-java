@@ -43,40 +43,40 @@ class SelfSignedResponseTest {
   }
 
   @Test
-  void aNestedTimestampWithinSixtySecondsVerifies() {
+  void nestedTimestampWithinSixtySecondsVerifies() {
     assertThatCode(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:00:30Z\"}}"))
         .doesNotThrowAnyException();
   }
 
   @Test
-  void aFlatQuickValidateTimestampVerifies() {
+  void flatQuickValidateTimestampVerifies() {
     assertThatCode(() -> verifySigned("{\"ts\":\"2025-11-30T00:00:00Z\",\"valid\":true}"))
         .doesNotThrowAnyException();
   }
 
   @Test
-  void aTimestampMoreThanSixtySecondsFromTheSignedTimeIsRefused() {
+  void timestampMoreThanSixtySecondsFromTheSignedTimeIsRefused() {
     assertThatThrownBy(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:01:01Z\"}}"))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
         .hasMessageContaining("too far");
   }
 
   @Test
-  void aSignedBodyThatIsNotJsonIsRefused() {
+  void signedBodyThatIsNotJsonIsRefused() {
     assertThatThrownBy(() -> verifySigned("not json"))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
         .hasMessageContaining("not valid JSON");
   }
 
   @Test
-  void aSignedBodyWithoutATimestampIsRefused() {
+  void signedBodyWithoutTimestampIsRefused() {
     assertThatThrownBy(() -> verifySigned("{\"meta\":{}}"))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
         .hasMessageContaining("no timestamp");
   }
 
   @Test
-  void aSignedBodyWithAnUnreadableTimestampIsRefused() {
+  void signedBodyWithAnUnreadableTimestampIsRefused() {
     assertThatThrownBy(() -> verifySigned("{\"meta\":{\"ts\":\"yesterday\"}}"))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
         .hasMessageContaining("unreadable");
