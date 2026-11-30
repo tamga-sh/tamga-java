@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/tamga-sh/tamga-java/compare/v1.4.5...v1.5.0) (2026-11-30)
+
+
+### Features
+
+* **security:** bind offline files to product, policy and machine; verify response signatures; add offline proof v2 ([#63](https://github.com/tamga-sh/tamga-java/issues/63)) ([b0c55c1](https://github.com/tamga-sh/tamga-java/commit/b0c55c19a2a4cc2c93abf6a93c0817c933b98514))
+
+
+### Bug Fixes
+
+* **deps:** patch jackson 2.22.4 (GHSA-cxp5-3px4-pw24, GHSA-wv8q-qhhj-9h54, GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89) and refresh dependencies ([#61](https://github.com/tamga-sh/tamga-java/issues/61)) ([d1644a7](https://github.com/tamga-sh/tamga-java/commit/d1644a7cb4efe2b842b2b377bd8da8307a4581ba))
+
 ## [1.4.5](https://github.com/tamga-sh/tamga-java/compare/v1.4.4...v1.4.5) (2026-09-12)
 
 
