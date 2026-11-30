@@ -88,6 +88,8 @@ public class TamgaApiException extends RuntimeException {
         return new DiskLimitExceededException(error, httpStatus, responseMetadata);
       case "TOO_MANY_PROCESSES":
         return new TooManyProcessesException(error, httpStatus, responseMetadata);
+      case "ENCRYPTION_REQUIRED":
+        return new EncryptionRequiredException(error, httpStatus, responseMetadata);
       case "LICENSE_SUSPENDED":
         return new LicenseSuspendedException(error, httpStatus, responseMetadata);
       case "LICENSE_EXPIRED":
@@ -239,6 +241,19 @@ public class TamgaApiException extends RuntimeException {
     }
   }
 
+  /**
+   * A plain (unencrypted) checkout was requested where the server only issues encrypted files:
+   * under a license-key credential, or for a policy with {@code encrypted = true}. HTTP 422.
+   * Retry with {@code CheckOutOptions.withEncrypt(true)}.
+   */
+  public static final class EncryptionRequiredException extends TamgaApiException {
+    private static final long serialVersionUID = 1L;
+
+    EncryptionRequiredException(TamgaError error, int status, ResponseMetadata metadata) {
+      super(error, status, metadata);
+    }
+  }
+
   /** The operation needed a license key that was not supplied. HTTP 422. */
   public static final class LicenseKeyMissingException extends TamgaApiException {
     private static final long serialVersionUID = 1L;
@@ -368,8 +383,8 @@ public class TamgaApiException extends RuntimeException {
   }
 
   /**
-   * The license is suspended and cannot authenticate. HTTP 401, raised at the front door for
-   * license-key credentials regardless of policy.
+   * The license is suspended. HTTP 401, raised at the front door for license-key credentials
+   * regardless of policy -- and HTTP 422 when a checkout is refused for a suspended license.
    *
    * <p>Not retryable and not a transport problem: no number of retries un-suspends a license.
    */
@@ -382,7 +397,8 @@ public class TamgaApiException extends RuntimeException {
   }
 
   /**
-   * The license has expired and its policy refuses to authenticate it. HTTP 401.
+   * The license has expired and its policy refuses to authenticate it. HTTP 401 -- and HTTP 422
+   * when a checkout is refused for the same reason.
    *
    * <p>Only {@code REVOKE_ACCESS} produces this. Under {@code RESTRICT_ACCESS} (the default),
    * {@code MAINTAIN_ACCESS} and {@code ALLOW_ACCESS} an expired license still authenticates and

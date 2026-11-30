@@ -1,8 +1,5 @@
 package sh.tamga.sdk.model;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.time.Instant;
@@ -36,6 +33,11 @@ public final class Machine {
   private final Instant nextHeartbeatAt;
   private final Instant created;
   private final Instant updated;
+  private final String licenseId;
+  private final String policyId;
+  private final String ownerId;
+  private final String groupId;
+  private final String environmentId;
 
   Machine(String id, String fingerprint, String name, String platform,
       HeartbeatStatus heartbeatStatus, Instant lastHeartbeatAt, Instant lastCheckOutAt,
@@ -49,6 +51,17 @@ public final class Machine {
       HeartbeatStatus heartbeatStatus, Instant lastHeartbeatAt, Instant lastCheckOutAt,
       Map<String, Object> metadata, String ip, String hostname, Integer cores, Long memory,
       Long disk, Instant nextHeartbeatAt, Instant created, Instant updated) {
+    this(id, fingerprint, name, platform, heartbeatStatus, lastHeartbeatAt, lastCheckOutAt,
+        metadata, ip, hostname, cores, memory, disk, nextHeartbeatAt, created, updated, null, null,
+        null, null, null);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  Machine(String id, String fingerprint, String name, String platform,
+      HeartbeatStatus heartbeatStatus, Instant lastHeartbeatAt, Instant lastCheckOutAt,
+      Map<String, Object> metadata, String ip, String hostname, Integer cores, Long memory,
+      Long disk, Instant nextHeartbeatAt, Instant created, Instant updated, String licenseId,
+      String policyId, String ownerId, String groupId, String environmentId) {
     this.id = id;
     this.fingerprint = fingerprint;
     this.name = name;
@@ -65,6 +78,11 @@ public final class Machine {
     this.nextHeartbeatAt = nextHeartbeatAt;
     this.created = created;
     this.updated = updated;
+    this.licenseId = licenseId;
+    this.policyId = policyId;
+    this.ownerId = ownerId;
+    this.groupId = groupId;
+    this.environmentId = environmentId;
   }
 
   /**
@@ -92,7 +110,37 @@ public final class Machine {
         WireNodes.longValue(attrs, "disk"),
         WireNodes.instant(attrs, "next_heartbeat_at"),
         WireNodes.instant(attrs, "created"),
-        WireNodes.instant(attrs, "updated"));
+        WireNodes.instant(attrs, "updated"),
+        WireNodes.text(attrs, "license_id"),
+        WireNodes.text(attrs, "policy_id"),
+        WireNodes.text(attrs, "owner_id"),
+        WireNodes.text(attrs, "group_id"),
+        WireNodes.text(attrs, "environment_id"));
+  }
+
+  /** Returns the id of the license this machine is registered against, or {@code null}. */
+  public String licenseId() {
+    return licenseId;
+  }
+
+  /** Returns the id of the policy the machine's license was issued under, or {@code null}. */
+  public String policyId() {
+    return policyId;
+  }
+
+  /** Returns the owning user's id, or {@code null}. */
+  public String ownerId() {
+    return ownerId;
+  }
+
+  /** Returns the owning group's id, or {@code null}. */
+  public String groupId() {
+    return groupId;
+  }
+
+  /** Returns the environment id, or {@code null}. */
+  public String environmentId() {
+    return environmentId;
   }
 
   /** Returns the machine's reported IP address, or {@code null}. */
@@ -216,95 +264,58 @@ public final class Machine {
   }
 
   /**
-   * Parses a {@code {"data": {...}}} JSON:API machine-resource payload -- shared by {@code
-   * TamgaClient}'s (future) response mapping and {@code Checkout.MachineFile}'s embedded-payload
-   * parsing.
+   * Parses a {@code {"data": {...}}} JSON:API machine-resource payload.
    *
    * @throws IOException if the payload is not valid JSON matching the expected resource shape.
    */
   public static Machine parseResourcePayload(byte[] json) throws IOException {
-    JsonApiPayload<Attributes> payload =
-        TamgaJsonMapper.instance().readValue(json, new TypeReference<JsonApiPayload<Attributes>>() {
-        });
-    // SECURITY regression (found by independent review): a literal JSON `null` payload
-    // deserializes to a null `payload` itself, and a payload with a missing or explicit-null
-    // "data" field deserializes to a null `payload.data()` -- both previously reached
-    // `resource.attributes()` unguarded, throwing an uncaught NullPointerException instead of the
-    // documented IOException (which callers such as MachineFile.verifyAndDecrypt already convert
-    // to a TamgaCheckoutException.OfflineFileFormatException).
-    if (payload == null) {
-      throw new IOException("Machine resource payload is empty.");
-    }
-    return fromResource(payload.data());
+    return fromResourceNode(VerifiedPayloadNodes.data(json, "Machine"));
   }
 
   /**
-   * As {@link #parseResourcePayload(byte[])}, also returning the claims that were signed alongside
-   * the resource.
+   * As {@link #parseResourcePayload(byte[])}, also returning the signed claims and the whole
+   * parsed payload.
    *
-   * <p>Machine files carry the same {@code {"data": ..., "meta": {iat, exp, jti, kid}}} envelope
-   * license files do -- the server builds both from one {@code LicenseFileClaims} struct. Earlier
-   * revisions of this SDK stated machine files carried no claims; they do, and an unread {@code
-   * exp} is an offline file that verifies forever.
+   * <p>{@code license_id} and {@code policy_id} are read when present but not required here: the
+   * server-produced fixtures in this repository's test resources carry neither, and rejecting them
+   * would reject every file such a server issued. Callers that need them -- the pair verifier,
+   * {@code expectedLicenseId} -- fail on their absence instead.
    *
-   * @throws IOException if the payload is malformed, or carries no {@code meta} claims -- i.e. it
-   *     is a pre-v2 file. That is the second line of defence behind the {@code alg} gate: a file
-   *     must not reach the expiry check with nothing to check.
+   * @throws IOException if the payload is malformed or lacks its signed {@code meta} claims.
    */
   public static MachineWithClaims parseResourcePayloadWithClaims(byte[] json) throws IOException {
-    JsonApiPayload<Attributes> payload =
-        TamgaJsonMapper.instance().readValue(json, new TypeReference<JsonApiPayload<Attributes>>() {
-        });
-    if (payload == null) {
-      throw new IOException("Machine resource payload is empty.");
-    }
-    if (payload.meta() == null) {
-      throw new IOException(
-          "Machine file payload is missing the signed 'meta' claims (this looks like a pre-v2"
-              + " file).");
-    }
-    return new MachineWithClaims(fromResource(payload.data()), payload.meta());
+    JsonNode root = VerifiedPayloadNodes.root(json, "Machine");
+    JsonNode data = VerifiedPayloadNodes.requireData(root, "Machine");
+    LicenseFileClaims claims = VerifiedPayloadNodes.claims(root, "Machine");
+    return new MachineWithClaims(fromResourceNode(data), claims, root);
   }
 
-  /** A machine plus the claims that were covered by its file's signature. */
+  /** A machine together with the signed claims of the file it came from. */
   public static final class MachineWithClaims {
     private final Machine machine;
     private final LicenseFileClaims claims;
+    private final JsonNode raw;
 
-    MachineWithClaims(Machine machine, LicenseFileClaims claims) {
+    MachineWithClaims(Machine machine, LicenseFileClaims claims, JsonNode raw) {
       this.machine = machine;
       this.claims = claims;
+      this.raw = raw;
     }
 
-    /** The machine the file describes. */
+    /** Returns the machine carried by the file. */
     public Machine machine() {
       return machine;
     }
 
-    /**
-     * The signed {@code iat}/{@code exp}/{@code jti}/{@code kid}.
-     *
-     * <p>GOTCHA: {@code kid} is derived server-side from the account's <em>Ed25519</em> public key
-     * even when the file was signed with RSA or ECDSA, so it does not identify the actual signing
-     * key for those schemes. Do not build key selection on it.
-     */
+    /** Returns the signed {@code iat}/{@code exp}/{@code jti}/{@code kid} claims. */
     public LicenseFileClaims claims() {
       return claims;
     }
-  }
 
-  private static Machine fromResource(JsonApiResource<Attributes> resource) throws IOException {
-    if (resource == null) {
-      throw new IOException("Machine resource payload is missing its data object.");
+    /** Returns a copy of the whole verified payload ({@code data} and {@code meta}). */
+    public JsonNode raw() {
+      return raw.deepCopy();
     }
-    Attributes attrs = resource.attributes();
-    if (attrs == null) {
-      return new Machine(resource.id(), null, null, null, HeartbeatStatus.NOT_STARTED, null, null,
-          null);
-    }
-    HeartbeatStatus status = HeartbeatStatus.fromWireValue(attrs.heartbeatStatus);
-    return new Machine(resource.id(), attrs.fingerprint, attrs.name, attrs.platform, status,
-        attrs.lastHeartbeatAt, attrs.lastCheckOutAt, attrs.metadata);
   }
 
   @Override
@@ -323,39 +334,14 @@ public final class Machine {
         && heartbeatStatus == machine.heartbeatStatus
         && Objects.equals(lastHeartbeatAt, machine.lastHeartbeatAt)
         && Objects.equals(lastCheckOutAt, machine.lastCheckOutAt)
-        && Objects.equals(metadata, machine.metadata);
+        && Objects.equals(metadata, machine.metadata)
+        && Objects.equals(licenseId, machine.licenseId)
+        && Objects.equals(policyId, machine.policyId);
   }
 
   @Override
   public int hashCode() {
     return Objects.hash(id, fingerprint, name, platform, heartbeatStatus, lastHeartbeatAt,
-        lastCheckOutAt, metadata);
-  }
-
-  /** The JSON:API {@code attributes} bag for a machine resource. */
-  private static final class Attributes {
-    private final String fingerprint;
-    private final String name;
-    private final String platform;
-    private final String heartbeatStatus;
-    private final Instant lastHeartbeatAt;
-    private final Instant lastCheckOutAt;
-    private final Map<String, Object> metadata;
-
-    @JsonCreator
-    Attributes(@JsonProperty("fingerprint") String fingerprint, @JsonProperty("name") String name,
-        @JsonProperty("platform") String platform,
-        @JsonProperty("heartbeat_status") String heartbeatStatus,
-        @JsonProperty("last_heartbeat_at") Instant lastHeartbeatAt,
-        @JsonProperty("last_check_out_at") Instant lastCheckOutAt,
-        @JsonProperty("metadata") Map<String, Object> metadata) {
-      this.fingerprint = fingerprint;
-      this.name = name;
-      this.platform = platform;
-      this.heartbeatStatus = heartbeatStatus;
-      this.lastHeartbeatAt = lastHeartbeatAt;
-      this.lastCheckOutAt = lastCheckOutAt;
-      this.metadata = metadata;
-    }
+        lastCheckOutAt, metadata, licenseId, policyId);
   }
 }

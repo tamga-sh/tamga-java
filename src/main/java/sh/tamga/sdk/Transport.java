@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -18,8 +19,11 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import sh.tamga.sdk.checkout.ResponseSignatureVerifier;
+import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaError;
+import sh.tamga.sdk.error.TamgaResponseSignatureException;
 import sh.tamga.sdk.error.TamgaTransportException;
 import sh.tamga.sdk.model.RateLimitInfo;
 import sh.tamga.sdk.model.ResponseMetadata;
@@ -117,11 +121,30 @@ public final class Transport {
    * {@link Random} to make backoff deterministic.
    */
   private final Random jitter;
+  /** Response-signature policy, or {@code null} when signing is not configured. */
+  private final ResponseSigning signing;
+
+  /**
+   * How validation responses are verified: the trusted keys, whether an unsigned reply is an
+   * error, and where nonces come from (injectable so the shared vectors can pin one).
+   */
+  static final class ResponseSigning {
+    private final SigningKeySet keys;
+    private final boolean require;
+    private final Supplier<String> nonces;
+
+    ResponseSigning(SigningKeySet keys, boolean require, Supplier<String> nonces) {
+      this.keys = keys;
+      this.require = require;
+      this.nonces = nonces == null ? ResponseSignatureVerifier::newNonce : nonces;
+    }
+  }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   Transport(OkHttpClient httpClient, HttpUrl baseUrl, String accountId, String apiVersion,
       String otp, String userAgent, AuthTransport auth, int maxRetries, Random jitter,
-      long maxResponseBytes) {
+      long maxResponseBytes, ResponseSigning signing) {
+    this.signing = signing;
     this.maxResponseBytes = maxResponseBytes;
     this.httpClient = httpClient;
     this.baseUrl = baseUrl;
@@ -258,6 +281,46 @@ public final class Transport {
     return path.toString();
   }
 
+  /**
+   * As {@link #postJson}, for a validation endpoint: when response signing is configured the
+   * request asks for a signature and the reply is verified before it is decoded.
+   */
+  JsonNode postJsonVerified(List<String> segments, Object body) {
+    return verifiedJson("POST", segments, null, body);
+  }
+
+  /** As {@link #getJson}, for a validation endpoint -- see {@link #postJsonVerified}. */
+  JsonNode getJsonVerified(List<String> segments, Map<String, String> query) {
+    return verifiedJson("GET", segments, query, null);
+  }
+
+  private JsonNode verifiedJson(String method, List<String> segments, Map<String, String> query,
+      Object body) {
+    if (signing == null) {
+      return jsonResponse(send(method, segments, query, body, CONTENT_TYPE_JSON_API, true));
+    }
+    Sent sent = sendTracked(method, segments, query, body, CONTENT_TYPE_JSON_API, true, true);
+    try (Response response = sent.response) {
+      throwIfError(response);
+      byte[] bytes = bodyBytes(response);
+      verifySignature(response, sent, bytes);
+      return decodeJson(bytes);
+    }
+  }
+
+  private void verifySignature(Response response, Sent sent, byte[] bytes) {
+    String signatureInput = response.header("Signature-Input");
+    String signature = response.header("Signature");
+    if (!ResponseSignatureVerifier.isSigned(signatureInput, signature)) {
+      if (signing.require) {
+        throw new TamgaResponseSignatureException.MissingException();
+      }
+      return;
+    }
+    ResponseSignatureVerifier.verify(signing.keys, sent.method, sent.path, sent.nonce,
+        response.code(), response.header("Content-Digest"), signatureInput, signature, bytes);
+  }
+
   JsonNode getJson(List<String> segments, Map<String, String> query) {
     return jsonResponse(send("GET", segments, query, null, CONTENT_TYPE_JSON_API, true));
   }
@@ -344,12 +407,36 @@ public final class Transport {
   @SuppressWarnings("checkstyle:ParameterNumber")
   private Response send(String method, List<String> segments, Map<String, String> query,
       Object body, String accept, boolean accountScoped) {
+    return sendTracked(method, segments, query, body, accept, accountScoped, false).response;
+  }
+
+  /** A response together with what verifying it needs to know about the request that got it. */
+  private static final class Sent {
+    private final Response response;
+    private final String method;
+    private final String path;
+    private final String nonce;
+
+    Sent(Response response, String method, String path, String nonce) {
+      this.response = response;
+      this.method = method;
+      this.path = path;
+      this.nonce = nonce;
+    }
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  private Sent sendTracked(String method, List<String> segments, Map<String, String> query,
+      Object body, String accept, boolean accountScoped, boolean sign) {
     byte[] encodedBody = encodeBody(body);
     String path = pathOf(segments);
     boolean retryable = isRetryable(method, path);
 
     for (int attempt = 0; ; attempt++) {
-      Request request = buildRequest(method, segments, query, encodedBody, accept, accountScoped);
+      // A retry is a new request, so it asks with a new nonce and is verified against that one.
+      String nonce = sign && signing != null ? signing.nonces.get() : null;
+      Request request =
+          buildRequest(method, segments, query, encodedBody, accept, accountScoped, nonce);
       Response response;
       try {
         response = httpClient.newCall(request).execute();
@@ -358,7 +445,7 @@ public final class Transport {
       }
 
       if (response.code() != 429 || !retryable || attempt >= maxRetries) {
-        return response;
+        return new Sent(response, method, request.url().encodedPath(), nonce);
       }
 
       long delay = retryDelayMillis(attempt, parseRetryAfterSeconds(response.header("Retry-After")),
@@ -377,7 +464,7 @@ public final class Transport {
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   private Request buildRequest(String method, List<String> segments, Map<String, String> query,
-      byte[] encodedBody, String accept, boolean accountScoped) {
+      byte[] encodedBody, String accept, boolean accountScoped, String signatureNonce) {
     Request.Builder requestBuilder = new Request.Builder();
 
     // Content-Type is set only when there is a body, so a bodyless POST does not advertise a
@@ -395,6 +482,10 @@ public final class Transport {
     requestBuilder.header("Tamga-Version", sanitizeVersion(apiVersion));
     if (otp != null && !otp.isEmpty()) {
       requestBuilder.header("Tamga-OTP", otp);
+    }
+    if (signatureNonce != null) {
+      requestBuilder.header(ResponseSignatureVerifier.ACCEPT_SIGNATURE_HEADER,
+          ResponseSignatureVerifier.acceptSignatureValue(signatureNonce));
     }
 
     HttpUrl.Builder urlBuilder = urlFor(segments, query, accountScoped);

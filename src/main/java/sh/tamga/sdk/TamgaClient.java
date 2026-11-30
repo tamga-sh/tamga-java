@@ -13,9 +13,11 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.error.TamgaActivationRejectedException;
 import sh.tamga.sdk.error.TamgaActivationValidationException;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaMachineOverLimitException;
@@ -122,9 +124,59 @@ public final class TamgaClient {
   private final Transport transport;
   private final EntitlementCache entitlementCache;
 
-  private TamgaClient(Transport transport, EntitlementCache entitlementCache) {
+  private final String productId;
+  private final boolean licenseKeyAuth;
+  private final String description;
+
+  private TamgaClient(Transport transport, EntitlementCache entitlementCache, String productId,
+      boolean licenseKeyAuth, String description) {
     this.transport = transport;
     this.entitlementCache = entitlementCache;
+    this.productId = productId;
+    this.licenseKeyAuth = licenseKeyAuth;
+    this.description = description;
+  }
+
+  /** Never prints a credential: only the account, host and auth scheme (itself redacted). */
+  @Override
+  public String toString() {
+    return description;
+  }
+
+  /**
+   * The scope a validation call actually sends: the caller's, with this client's product pin
+   * filled in when the caller did not name a product. An explicit scope wins.
+   */
+  private Scope effectiveScope(Scope scope) {
+    if (productId == null || (scope != null && scope.product() != null)) {
+      return scope;
+    }
+    return (scope == null ? Scope.none() : scope).withProduct(productId);
+  }
+
+  /**
+   * Defence in depth for a server that ignores {@code scope}: compares the product and policy the
+   * verdict was issued for with what the caller asked about, and turns a mismatch the server
+   * reported as valid into a refusal. Never upgrades an invalid verdict, and only compares ids the
+   * response actually carries -- an absent id says nothing.
+   */
+  private static ValidationMeta assertScope(License license, ValidationMeta meta, Scope scope) {
+    if (scope == null || license == null || meta == null) {
+      return meta;
+    }
+    if (scope.product() != null && license.productId() != null
+        && !scope.product().equals(license.productId())) {
+      return ValidationMeta.of(meta.ts(), false,
+          "The license belongs to a different product than the one requested.",
+          ValidationCode.PRODUCT_SCOPE_MISMATCH);
+    }
+    if (scope.policy() != null && license.policyId() != null
+        && !scope.policy().equals(license.policyId())) {
+      return ValidationMeta.of(meta.ts(), false,
+          "The license belongs to a different policy than the one requested.",
+          ValidationCode.POLICY_SCOPE_MISMATCH);
+    }
+    return meta;
   }
 
   /** Starts building a client for the given account id, which is always required. */
@@ -140,11 +192,41 @@ public final class TamgaClient {
    * <p>This endpoint takes no scope -- use {@link #validateById} for scoped validation.
    */
   public ValidationResult validateByKey(String key) {
+    return validateByKey(key, null);
+  }
+
+  /**
+   * As {@link #validateByKey(String)}, asserting a scope -- product, policy, user, environment,
+   * entitlements or fingerprint -- as the server's own constraint.
+   *
+   * <p>A client built with {@link Builder#productId(String)} adds that product to the scope unless
+   * this one names another. The answer is additionally checked here against the product and policy
+   * ids the response carries, so a server that ignores {@code scope} (one that predates it) still
+   * cannot pass off another product's license as valid: the verdict becomes {@code
+   * PRODUCT_SCOPE_MISMATCH} or {@code POLICY_SCOPE_MISMATCH}. {@code version} and {@code checksum}
+   * are dropped, as for {@link #validateById}.
+   *
+   * <p>When {@link Builder#responseSigning response signing} is configured the reply is verified
+   * before it is returned.
+   */
+  public ValidationResult validateByKey(String key, Scope scope) {
+    Scope effective = effectiveScope(scope);
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("key", key);
-    JsonNode root = transport.postJson(Arrays.asList("licenses", "actions", "validate-key"), body);
-    return new ValidationResult(License.fromResourceNode(root.get("data")),
-        ValidationMeta.fromJson(root.get("meta")));
+    Map<String, Object> scopeMap = effective == null ? null : effective.toRequestMap();
+    if (scopeMap != null && !scopeMap.isEmpty()) {
+      body.put("scope", scopeMap);
+    }
+    JsonNode root = transport.postJsonVerified(
+        Arrays.asList("licenses", "actions", "validate-key"), body);
+    return checked(root, effective);
+  }
+
+  private static ValidationResult checked(JsonNode root, Scope effective) {
+    License license = License.fromResourceNode(root.get("data"));
+    ValidationMeta meta = assertScope(license, ValidationMeta.fromJson(root.get("meta")),
+        effective);
+    return new ValidationResult(license, meta);
   }
 
   /** Validates a license by id, optionally constrained by a {@link Scope}. */
@@ -152,7 +234,7 @@ public final class TamgaClient {
     ValidateOptions opts = options == null ? ValidateOptions.defaults() : options;
     Map<String, Object> meta = new LinkedHashMap<>();
     meta.put("skip_touch", opts.skipTouch());
-    Scope scope = opts.scope();
+    Scope scope = effectiveScope(opts.scope());
     // An unset scope is omitted entirely rather than sent as null: the server treats a present
     // key as a constraint to evaluate. The emptiness test is on the rendered map, not on
     // Scope.isEmpty(): a scope carrying only the two unsendable fields (version, checksum) renders
@@ -163,10 +245,9 @@ public final class TamgaClient {
     }
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("meta", meta);
-    JsonNode root =
-        transport.postJson(Arrays.asList("licenses", licenseId, "actions", "validate"), body);
-    return new ValidationResult(License.fromResourceNode(root.get("data")),
-        ValidationMeta.fromJson(root.get("meta")));
+    JsonNode root = transport.postJsonVerified(
+        Arrays.asList("licenses", licenseId, "actions", "validate"), body);
+    return checked(root, scope);
   }
 
   /**
@@ -186,8 +267,8 @@ public final class TamgaClient {
    * unconditionally.
    */
   public ValidationMeta quickValidate(String licenseId) {
-    JsonNode root =
-        transport.getJson(Arrays.asList("licenses", licenseId, "actions", "validate"), null);
+    JsonNode root = transport.getJsonVerified(
+        Arrays.asList("licenses", licenseId, "actions", "validate"), null);
     return ValidationMeta.fromJson(root);
   }
 
@@ -287,9 +368,12 @@ public final class TamgaClient {
 
   private String checkOut(List<String> segments, CheckOutOptions options) {
     CheckOutOptions opts = options == null ? CheckOutOptions.defaults() : options;
+    // Under a license key the server refuses a plain file, and a plain file is readable by anyone
+    // holding it -- so encrypt unless the caller said otherwise. A vendor token keeps plain.
+    boolean encrypt = opts.isEncryptExplicit() ? opts.encrypt() : licenseKeyAuth;
     if (opts.usingPost()) {
       Map<String, Object> meta = new LinkedHashMap<>();
-      meta.put("encrypt", opts.encrypt());
+      meta.put("encrypt", encrypt);
       meta.put("ttl", opts.ttl());
       Map<String, Object> body = new LinkedHashMap<>();
       body.put("meta", meta);
@@ -298,7 +382,7 @@ public final class TamgaClient {
       return certificate == null || certificate.isNull() ? "" : certificate.asText();
     }
     Map<String, String> query = new LinkedHashMap<>();
-    query.put("encrypt", Boolean.toString(opts.encrypt()));
+    query.put("encrypt", Boolean.toString(encrypt));
     if (opts.ttl() != null) {
       query.put("ttl", Integer.toString(opts.ttl()));
     }
@@ -323,10 +407,18 @@ public final class TamgaClient {
    * resource under a permission a license key does hold.
    *
    * <p>That is not fatal to offline verification, and building a product around this call would be
-   * the mistake: a key set does not have to arrive over the wire. Pin the account's published keys
-   * into the application with {@link SigningKeySet#ofPublicKeys}, or fetch them from a build step
-   * or a server of your own holding an admin token. <b>An offline verifier that only works while
-   * it has a network is not offline.</b>
+   * the mistake: an offline verifier's keys are compiled into its build with {@link
+   * SigningKeySet#ofPublicKeys}, fetched by <em>your</em> build step or a backend of your own that
+   * holds an admin token, never by the installed application. <b>An offline verifier that only
+   * works while it has a network is not offline.</b>
+   *
+   * <p><b>Trust anchor.</b> A key set fetched at runtime is only trustworthy in a backend the
+   * vendor controls. An application installed on a customer's machine or site must verify only
+   * against keys compiled into its build ({@link SigningKeySet#ofPublicKeys}), and must never merge
+   * fetched keys into that set: merging lets a rogue host, a TLS-intercepting proxy or an edited
+   * config inject the attacker's own key and sign any license. Handle rotation by shipping the new
+   * public key in a release <em>before</em> rotating, and keep retired keys in the set. This
+   * method exists for vendor tooling and backends.
    *
    * <p><b>An empty list is normal, not an error.</b> {@code account_signing_keys} is written only
    * by the rotation path, which backfills the account's current key on its way through, so an
@@ -354,10 +446,17 @@ public final class TamgaClient {
    * Fetches the account's signing keys and indexes them for offline verification -- {@link
    * SigningKeySet#of}{@code (}{@link #listSigningKeys()}{@code )}.
    *
-   * <p>One call, cacheable for the life of the process: pass the result to
-   * {@link sh.tamga.sdk.checkout.LicenseFile#verifyWithClaims(SigningKeySet, String, long)} or its
-   * machine-file counterpart. Every caveat on {@link #listSigningKeys()} applies, in particular
-   * that a license-key credential is refused with {@code 403}.
+   * <p>For a vendor backend: one call, cacheable for the life of the process, whose result can be
+   * passed to {@link sh.tamga.sdk.checkout.LicenseFile#verifyWithClaims(SigningKeySet, String,
+   * long)} or its machine-file counterpart. Every caveat on {@link #listSigningKeys()} applies, in
+   * particular that a license-key credential is refused with {@code 403}.
+   *
+   * <p><b>Do not call this from an application installed on a customer's machine or site, and do
+   * not merge its result into the keys that application trusts.</b> Verify against keys compiled
+   * into the build instead: a key set fetched at runtime is only as trustworthy as the host that
+   * answered, and a rogue host, a TLS-intercepting proxy or an edited config would hand back the
+   * attacker's own key and let them sign any license. Rotation is handled by shipping the new
+   * public key in a release before rotating, and keeping retired keys in the set.
    *
    * <p>Unusable rows -- a future non-Ed25519 algorithm, a key that does not decode -- are skipped
    * rather than failing the whole set; {@link SigningKeySet#skippedKeyIds()} names them.
@@ -530,9 +629,9 @@ public final class TamgaClient {
    * Registers a machine and validates the license in one step, reporting an over-limit license as
    * one outcome however the server chose to report it.
    *
-   * <p>This is a composite, not a single endpoint: create, then validate, then delete on an
-   * over-limit verdict. <b>Both halves of that are load-bearing</b>, because the server enforces
-   * limits twice and which one fires depends on the policy:
+   * <p>This is a composite, not a single endpoint: create, then validate, then delete on any
+   * verdict but {@code VALID}. <b>Both halves of that are load-bearing</b>, because the server
+   * enforces limits twice and which one fires depends on the policy:
    *
    * <ul>
    *   <li>Creation runs the machine/core/memory/disk checks through the policy's overage strategy.
@@ -553,8 +652,13 @@ public final class TamgaClient {
    * retry validation or delete it. This matches {@code tamga-go}.
    *
    * @throws TamgaMachineOverLimitException if the license is over a policy limit, whether the
-   *     server said so at creation or at validation. No machine row survives in either case; the
-   *     exception carries the validation meta so the caller can tell which limit was exceeded.
+   *     server said so at creation or at validation. No machine row survives in either case unless
+   *     {@code rollbackFailure()} says the delete failed; the exception carries the validation meta
+   *     so the caller can tell which limit was exceeded.
+   * @throws TamgaActivationRejectedException if the validation verdict is anything but {@code
+   *     VALID} and not an over-limit code -- suspended, expired, another product or policy, a
+   *     missing entitlement. The machine is deleted first; if that fails the exception carries
+   *     the failure and the machine that may still hold a seat.
    * @throws TamgaActivationValidationException if the validation call itself failed. The machine
    *     still exists and is carried on the exception.
    */
@@ -620,6 +724,7 @@ public final class TamgaClient {
     }
     ValidationResult validation;
     try {
+      // validateById merges the client's product pin itself.
       validation = validateById(options.licenseId(), ValidateOptions.defaults().withScope(scope));
     } catch (RuntimeException e) {
       // Deliberately NOT rolled back. Whether the machine is permitted is unknown, and a transient
@@ -629,17 +734,45 @@ public final class TamgaClient {
     }
 
     ValidationMeta meta = validation.meta();
-    if (meta != null && meta.code() != null && meta.code().overLimit()) {
-      if (reused) {
-        // Not ours to delete. The row was there before this call, and destroying a machine the
-        // customer already licensed because some *other* machine pushed the license over its
-        // limit would free a seat at the wrong machine's expense.
+    if (isActivationVerdictOk(meta)) {
+      return new ActivationResult(machine, meta);
+    }
+    // Any verdict short of VALID refuses the activation, not only the five over-limit codes: a
+    // machine registered under a suspended, expired or other-product license holds a seat it was
+    // never entitled to, and handing it back as a success is what "fail open" means here.
+    boolean limit = meta != null && meta.code() != null && meta.code().overLimit();
+    if (reused) {
+      // Not ours to delete. The row was there before this call, and destroying a machine the
+      // customer already licensed because of a verdict about the license would free a seat at the
+      // wrong machine's expense.
+      if (limit) {
         throw new TamgaMachineOverLimitException(meta, false, null);
       }
-      deleteQuietly(machine);
-      throw new TamgaMachineOverLimitException(meta);
+      throw new TamgaActivationRejectedException(meta, machine, false, null);
     }
-    return new ActivationResult(machine, meta);
+    RuntimeException rollbackFailure = rollBack(machine);
+    if (limit) {
+      throw new TamgaMachineOverLimitException(meta, rollbackFailure == null, null,
+          rollbackFailure);
+    }
+    throw new TamgaActivationRejectedException(meta, machine, rollbackFailure == null,
+        rollbackFailure);
+  }
+
+  /**
+   * Reports whether a validation verdict clears an activation: {@code valid} with code {@code
+   * VALID}. {@code HEARTBEAT_NOT_STARTED} is the one other code that does -- a machine that was
+   * created a moment ago cannot have pinged yet, so a policy that requires heartbeats says so for
+   * every first activation, and refusing it would make such a policy impossible to activate.
+   */
+  private static boolean isActivationVerdictOk(ValidationMeta meta) {
+    if (meta == null || meta.code() == null) {
+      return false;
+    }
+    if (meta.code() == ValidationCode.HEARTBEAT_NOT_STARTED) {
+      return true;
+    }
+    return meta.valid() && meta.code() == ValidationCode.VALID;
   }
 
   /**
@@ -688,20 +821,21 @@ public final class TamgaClient {
   }
 
   /**
-   * Deletes a machine during activation rollback, ignoring a failure to do so.
+   * Deletes a machine during activation rollback and returns the failure, if any.
    *
-   * <p>The caller is already throwing; a rollback failure must not mask the original cause. The
-   * worst case is an orphaned machine row, which the operator can see and remove, whereas a
-   * swallowed root cause leaves nothing to act on.
+   * <p>The caller is already throwing a verdict, so a failed delete cannot replace it -- but it
+   * must not vanish either: an orphaned row keeps counting against the license's seats. The
+   * failure is handed back to be carried on the exception that reports the verdict.
    */
-  private void deleteQuietly(Machine machine) {
+  private RuntimeException rollBack(Machine machine) {
     if (machine == null || machine.id() == null) {
-      return;
+      return null;
     }
     try {
       deleteMachine(machine.id());
-    } catch (RuntimeException ignored) {
-      // Intentionally ignored -- see this method's Javadoc.
+      return null;
+    } catch (RuntimeException e) {
+      return e;
     }
   }
 
@@ -754,8 +888,10 @@ public final class TamgaClient {
     JsonNode root = transport.postJson(
         Arrays.asList("machines", machineId, "actions", "generate-offline-proof"), body);
     JsonNode proof = root.path("meta").get("proof");
+    JsonNode proofV2 = root.path("meta").get("proof_v2");
     return new OfflineProofResult(Machine.fromResourceNode(root.get("data")),
-        proof == null || proof.isNull() ? null : proof.asText());
+        proof == null || proof.isNull() ? null : proof.asText(),
+        proofV2 == null || proofV2.isNull() ? null : proofV2.asText());
   }
 
   // ------------------------------------------------- components and processes
@@ -1312,6 +1448,10 @@ public final class TamgaClient {
     private OkHttpClient httpClient;
     private Random jitter;
     private long maxResponseBytes = Transport.MAX_RESPONSE_BYTES;
+    private String productId;
+    private SigningKeySet responseKeys;
+    private boolean requireSignedResponses;
+    private Supplier<String> nonceSource;
 
     private Builder(String accountId) {
       this.accountId = accountId;
@@ -1367,6 +1507,66 @@ public final class TamgaClient {
       return this;
     }
 
+    /**
+     * Pins this client to one product. Every validation call then asserts that product in its
+     * {@code scope} (an explicit {@code scope.product} wins), and the answer is checked against
+     * the product id the response carries.
+     *
+     * <p>Set it: an account's keys and endpoints serve every product it sells, and without a pin
+     * one product's license key validates in another.
+     *
+     * <p>Not applied to {@link TamgaClient#quickValidate}, which takes no scope and whose reply
+     * carries no license resource to check.
+     */
+    public Builder productId(String value) {
+      this.productId = value;
+      return this;
+    }
+
+    /**
+     * Verifies the signature on every validation response ({@code validateByKey}, {@code
+     * validateById}, {@code quickValidate}).
+     *
+     * <p>The client then sends {@code Tamga-Accept-Signature} with a fresh nonce on each of those
+     * calls and checks the reply against {@code keys} before returning it; a reply that fails is
+     * a {@link sh.tamga.sdk.error.TamgaResponseSignatureException.InvalidException} and is never
+     * returned or cached.
+     *
+     * <p>With {@code require} set, an unsigned reply is a {@link
+     * sh.tamga.sdk.error.TamgaResponseSignatureException.MissingException} rather than a verdict
+     * taken on trust. Without it, an unsigned reply -- from a server that predates signing -- is
+     * passed through <b>unverified</b>.
+     *
+     * <p><b>Where {@code keys} may come from.</b> Compile the account's public key(s) into your
+     * build with {@link SigningKeySet#ofPublicKeys}. Do not build the set from {@link
+     * TamgaClient#signingKeySet()} in an application that runs on a customer's machine: see that
+     * method.
+     *
+     * @param keys the trusted keys
+     * @param require whether an unsigned response is an error
+     */
+    public Builder responseSigning(SigningKeySet keys, boolean require) {
+      if (keys == null) {
+        throw new IllegalArgumentException("responseSigning needs a key set.");
+      }
+      this.responseKeys = keys;
+      this.requireSignedResponses = require;
+      return this;
+    }
+
+    Builder nonceSource(Supplier<String> value) {
+      this.nonceSource = value;
+      return this;
+    }
+
+    @Override
+    public String toString() {
+      HttpUrl shown = HttpUrl.parse(normalizeHost(host));
+      return "TamgaClient.Builder{accountId=" + accountId + ", host="
+          + (shown == null ? "<invalid>" : shown.redact()) + ", auth="
+          + auth + ", otp=" + (otp == null ? "null" : "***") + "}";
+    }
+
     /** Injects a jitter source so retry backoff is deterministic under test. */
     Builder jitter(Random value) {
       this.jitter = value;
@@ -1417,9 +1617,16 @@ public final class TamgaClient {
               .followRedirects(false)
               .followSslRedirects(false)
               .build();
+      Transport.ResponseSigning signing = responseKeys == null ? null
+          : new Transport.ResponseSigning(responseKeys, requireSignedResponses, nonceSource);
       Transport transport = new Transport(client, parsed, accountId, apiVersion, otp,
-          userAgent(), auth, maxRetries, jitter, maxResponseBytes);
-      return new TamgaClient(transport, new EntitlementCache(System::currentTimeMillis));
+          userAgent(), auth, maxRetries, jitter, maxResponseBytes, signing);
+      boolean licenseKeyAuth = auth instanceof CredentialAuth
+          && ((CredentialAuth) auth).isLicenseKey();
+      String description = "TamgaClient{accountId=" + accountId + ", host=" + parsed.redact()
+          + ", auth=" + auth + "}";
+      return new TamgaClient(transport, new EntitlementCache(System::currentTimeMillis),
+          productId, licenseKeyAuth, description);
     }
 
     private static String normalizeHost(String host) {

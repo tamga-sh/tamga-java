@@ -444,7 +444,8 @@ class TamgaClientTest {
     RecordedRequest request = server.takeRequest();
     assertThat(request.getMethod()).isEqualTo("GET");
     assertThat(request.getUrl().queryParameter("ttl")).isEqualTo("3600");
-    assertThat(request.getUrl().queryParameter("encrypt")).isEqualTo("false");
+    // The shared test client authenticates with a license key, which defaults to an encrypted file.
+    assertThat(request.getUrl().queryParameter("encrypt")).isEqualTo("true");
     assertThat(pem).startsWith("-----BEGIN LICENSE FILE-----");
   }
 

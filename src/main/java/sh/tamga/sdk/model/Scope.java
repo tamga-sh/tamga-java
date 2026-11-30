@@ -123,6 +123,16 @@ public final class Scope {
         values == null ? null : new ArrayList<>(values));
   }
 
+  /** Returns the product id this scope asserts, or {@code null}. */
+  public String product() {
+    return product;
+  }
+
+  /** Returns the policy id this scope asserts, or {@code null}. */
+  public String policy() {
+    return policy;
+  }
+
   /**
    * Returns whether every field is unset.
    *

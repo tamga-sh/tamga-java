@@ -25,6 +25,9 @@ import okhttp3.Request;
  * regardless of endpoint -- {@code 401 LICENSE_SUSPENDED} for a suspended license, and
  * {@code 401 LICENSE_EXPIRED} for an expired one whose policy uses {@code REVOKE_ACCESS}.
  *
+ * <p><b>Credentials never print.</b> Every transport this interface builds renders its {@code
+ * toString()} as the scheme name with the credential replaced by {@code ***}.
+ *
  * <p><b>Tokens are opaque strings.</b> The server documents {@code tok-}/{@code prod-}/{@code env-}
  * /{@code activ-}/{@code lic-} prefixes per token type, but every issued token currently gets the
  * {@code tok-} prefix regardless of its type. Never build prefix-based type detection against that
@@ -43,12 +46,13 @@ public interface AuthTransport {
 
   /** Sends {@code Authorization: Bearer <token>}. */
   static AuthTransport bearer(String token) {
-    return (url, request) -> request.header("Authorization", "Bearer " + token);
+    return new CredentialAuth("Bearer", false,
+        (url, request) -> request.header("Authorization", "Bearer " + token));
   }
 
   /** Sends {@code Authorization: Basic base64("<email>:<password>")}. */
   static AuthTransport basicEmailPassword(String email, String password) {
-    return basic(email + ":" + password);
+    return basic("BasicEmailPassword", false, email + ":" + password);
   }
 
   /**
@@ -56,12 +60,12 @@ public interface AuthTransport {
    * empty password. Note the trailing colon: omitting it produces a different, invalid credential.
    */
   static AuthTransport basicToken(String token) {
-    return basic(token + ":");
+    return basic("BasicToken", false, token + ":");
   }
 
   /** Sends {@code Authorization: Basic base64("license:<key>")}. */
   static AuthTransport basicLicenseKey(String key) {
-    return basic("license:" + key);
+    return basic("BasicLicenseKey", true, "license:" + key);
   }
 
   /**
@@ -72,7 +76,8 @@ public interface AuthTransport {
    * {@code authentication_strategy}, which defaults to a value that does not.
    */
   static AuthTransport licenseKey(String key) {
-    return (url, request) -> request.header("Authorization", "License " + key);
+    return new CredentialAuth("License", true,
+        (url, request) -> request.header("Authorization", "License " + key));
   }
 
   /**
@@ -82,7 +87,8 @@ public interface AuthTransport {
    * it with an {@code Origin} check -- and is rarely the right choice for a non-browser consumer.
    */
   static AuthTransport sessionCookie(String sessionId) {
-    return (url, request) -> request.header("Cookie", "Tamga-Session=" + sessionId);
+    return new CredentialAuth("SessionCookie", false,
+        (url, request) -> request.header("Cookie", "Tamga-Session=" + sessionId));
   }
 
   /**
@@ -94,13 +100,15 @@ public interface AuthTransport {
    * in proxy logs, browser history, and referrer headers than an {@code Authorization} header is.
    */
   static AuthTransport queryParam(String token) {
-    return (url, request) -> url.setQueryParameter("token", token);
+    return new CredentialAuth("QueryParam", false,
+        (url, request) -> url.setQueryParameter("token", token));
   }
 
   /** Shared base64 encoder for the three {@code Basic} sub-forms. */
-  private static AuthTransport basic(String userPass) {
+  private static AuthTransport basic(String scheme, boolean licenseKey, String userPass) {
     String encoded =
         Base64.getEncoder().encodeToString(userPass.getBytes(StandardCharsets.UTF_8));
-    return (url, request) -> request.header("Authorization", "Basic " + encoded);
+    return new CredentialAuth(scheme, licenseKey,
+        (url, request) -> request.header("Authorization", "Basic " + encoded));
   }
 }

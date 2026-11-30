@@ -3,7 +3,9 @@ package sh.tamga.sdk.model;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -64,6 +66,21 @@ final class WireNodes {
   static boolean bool(JsonNode parent, String field) {
     JsonNode node = parent == null ? null : parent.get(field);
     return node != null && node.asBoolean(false);
+  }
+
+  /** Reads an array of strings; {@code null} when absent, null or not an array. */
+  static List<String> textList(JsonNode parent, String field) {
+    JsonNode node = parent == null ? null : parent.get(field);
+    if (node == null || node.isNull() || !node.isArray()) {
+      return null;
+    }
+    List<String> out = new ArrayList<>(node.size());
+    for (JsonNode item : node) {
+      if (item != null && item.isTextual()) {
+        out.add(item.asText());
+      }
+    }
+    return out;
   }
 
   static Map<String, Object> objectMap(JsonNode parent, String field) {

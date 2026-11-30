@@ -8,6 +8,7 @@ import sh.tamga.sdk.crypto.Ed25519;
 import sh.tamga.sdk.crypto.Hkdf;
 import sh.tamga.sdk.crypto.Rsa;
 import sh.tamga.sdk.error.TamgaCheckoutException;
+import sh.tamga.sdk.model.LicenseFileClaims;
 import sh.tamga.sdk.model.LicenseScheme;
 import sh.tamga.sdk.model.Machine;
 import sh.tamga.sdk.model.TamgaJsonMapper;
@@ -176,7 +177,7 @@ public final class MachineFile {
   public Machine verifyAndDecrypt(LicenseScheme scheme, byte[] publicKey, String licenseKey,
       String fingerprint) {
     return verifyWithClaims(scheme, publicKey, licenseKey, fingerprint,
-        System.currentTimeMillis() / 1000L).machine();
+        MachineVerifyOptions.defaults()).machine();
   }
 
   /**
@@ -186,7 +187,7 @@ public final class MachineFile {
   public VerifiedMachineFile verifyAndDecrypt(SigningKeySet signingKeys, String licenseKey,
       String fingerprint) {
     return verifyWithClaims(signingKeys, licenseKey, fingerprint,
-        System.currentTimeMillis() / 1000L);
+        MachineVerifyOptions.defaults());
   }
 
   /**
@@ -208,13 +209,23 @@ public final class MachineFile {
    */
   public Machine.MachineWithClaims verifyWithClaims(LicenseScheme scheme, byte[] publicKey,
       String licenseKey, String fingerprint, long nowUnixSeconds) {
+    return verifyWithClaims(scheme, publicKey, licenseKey, fingerprint,
+        MachineVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build());
+  }
+
+  /**
+   * As {@link #verifyWithClaims(LicenseScheme, byte[], String, String, long)}, with the full set
+   * of requirements -- see {@link MachineVerifyOptions}.
+   */
+  public Machine.MachineWithClaims verifyWithClaims(LicenseScheme scheme, byte[] publicKey,
+      String licenseKey, String fingerprint, MachineVerifyOptions options) {
     if (!verify(scheme, publicKey)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
 
     // Already validated by verify() above; re-parsed here only to read the encoding prefix.
     MachineFileAlg alg = MachineFileAlg.parse(certificate.alg, scheme);
-    return decodeVerified(alg, licenseKey, fingerprint, nowUnixSeconds);
+    return decodeVerified(alg, licenseKey, fingerprint, options);
   }
 
   /**
@@ -247,6 +258,16 @@ public final class MachineFile {
    */
   public VerifiedMachineFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       String fingerprint, long nowUnixSeconds) {
+    return verifyWithClaims(signingKeys, licenseKey, fingerprint,
+        MachineVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build());
+  }
+
+  /**
+   * As {@link #verifyWithClaims(SigningKeySet, String, String, long)}, with the full set of
+   * requirements -- see {@link MachineVerifyOptions}. The fingerprint comparison always runs.
+   */
+  public VerifiedMachineFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
+      String fingerprint, MachineVerifyOptions options) {
     MachineFileAlg alg = MachineFileAlg.parseEd25519(certificate.alg);
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
@@ -256,19 +277,22 @@ public final class MachineFile {
         publicKey -> signature != null && Ed25519.verify(publicKey, message, signature),
         () -> unverifiedKeyId(alg, licenseKey, fingerprint));
 
-    Machine.MachineWithClaims result =
-        decodeVerified(alg, licenseKey, fingerprint, nowUnixSeconds);
-    return new VerifiedMachineFile(result.machine(), result.claims(), entry.key());
+    Machine.MachineWithClaims result = decodeVerified(alg, licenseKey, fingerprint, options);
+    return new VerifiedMachineFile(result.machine(), result.claims(), entry.key(), result.raw());
   }
 
-  /**
-   * Decodes, decrypts and expiry-checks the payload of a file whose signature has ALREADY
-   * verified. Never call this on unverified bytes.
-   */
   private Machine.MachineWithClaims decodeVerified(MachineFileAlg alg, String licenseKey,
-      String fingerprint, long nowUnixSeconds) {
+      String fingerprint, MachineVerifyOptions options) {
+    if (options.requireEncrypted() && !alg.isEncrypted()) {
+      throw new TamgaCheckoutException.EncryptionRequiredException();
+    }
     byte[] jsonBytes;
     if (alg.isEncrypted()) {
+      if (licenseKey == null || fingerprint == null) {
+        throw new TamgaCheckoutException(
+            "The license key and the machine fingerprint are required to decrypt an encrypted"
+                + " machine file.");
+      }
       byte[] key = Hkdf.deriveMachineFileKey(licenseKey, fingerprint);
       jsonBytes = EncryptedPayloadDecryptor.decryptDotSeparated(certificate.enc, key,
           "Encrypted machine file");
@@ -285,22 +309,47 @@ public final class MachineFile {
           "Machine file payload JSON is malformed: " + e.getMessage(), e);
     }
 
+    Machine machine = result.machine();
+    LicenseFileClaims claims = result.claims();
+
+    // A plain machine file can be copied to any number of machines, and its signature is equally
+    // good on all of them: the fingerprint inside is the only thing that binds it to one.
+    if (fingerprint != null && !fingerprint.equals(machine.fingerprint())) {
+      throw new TamgaCheckoutException.FingerprintMismatchException();
+    }
+
+    long now = options.now();
+    Long expiresAt = claims.expiresAt();
+    if (options.requireExpiry() && expiresAt == null) {
+      throw new TamgaCheckoutException.ExpiryRequiredException();
+    }
+    if (claims.issuedAt() > now + LicenseFile.CLOCK_SKEW_TOLERANCE_SECONDS) {
+      throw new TamgaCheckoutException.FileNotYetValidException(claims.issuedAt(), now);
+    }
     // The signature proves the file is authentic. It does not prove it is still valid -- that is
     // this check, and skipping it is what made a checked-out machine permanent.
-    Long expiresAt = result.claims().expiresAt();
-    if (expiresAt != null
-        && nowUnixSeconds - LicenseFile.CLOCK_SKEW_TOLERANCE_SECONDS > expiresAt) {
+    if (expiresAt != null && now - LicenseFile.CLOCK_SKEW_TOLERANCE_SECONDS > expiresAt) {
       throw new TamgaCheckoutException.LicenseFileExpiredException(expiresAt);
     }
 
+    checkBinding(machine, options);
     return result;
   }
 
-  /**
-   * Reads the {@code kid} claim out of bytes NOTHING has vouched for, or {@code null} if it cannot
-   * be read -- see {@code LicenseFile}'s counterpart for why this is safe and why every failure
-   * collapses to {@code null}.
-   */
+  private static void checkBinding(Machine machine, MachineVerifyOptions options) {
+    String expectedLicense = options.expectedLicenseId();
+    if (expectedLicense != null && !expectedLicense.equals(machine.licenseId())) {
+      throw new TamgaCheckoutException.LicenseMismatchException(expectedLicense,
+          machine.licenseId());
+    }
+    if (options.expectedPolicyIds() != null
+        && !options.expectedPolicyIds().contains(machine.policyId())) {
+      throw new TamgaCheckoutException.PolicyMismatchException(
+          "The machine file was issued under policy '" + machine.policyId()
+              + "', which is not one of the expected policies.", machine.policyId());
+    }
+  }
+
   private String unverifiedKeyId(MachineFileAlg alg, String licenseKey, String fingerprint) {
     try {
       byte[] jsonBytes;

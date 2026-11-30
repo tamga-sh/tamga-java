@@ -1,5 +1,6 @@
 package sh.tamga.sdk.checkout;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import sh.tamga.sdk.model.LicenseFileClaims;
 import sh.tamga.sdk.model.Machine;
 import sh.tamga.sdk.model.SigningKey;
@@ -13,11 +14,13 @@ public final class VerifiedMachineFile {
   private final Machine machine;
   private final LicenseFileClaims claims;
   private final SigningKey key;
+  private final JsonNode raw;
 
-  VerifiedMachineFile(Machine machine, LicenseFileClaims claims, SigningKey key) {
+  VerifiedMachineFile(Machine machine, LicenseFileClaims claims, SigningKey key, JsonNode raw) {
     this.machine = machine;
     this.claims = claims;
     this.key = key;
+    this.raw = raw;
   }
 
   /** The machine the file describes. */
@@ -36,5 +39,10 @@ public final class VerifiedMachineFile {
    */
   public SigningKey key() {
     return key;
+  }
+
+  /** Returns a copy of the whole verified payload ({@code data} and {@code meta}). */
+  public JsonNode raw() {
+    return raw.deepCopy();
   }
 }
