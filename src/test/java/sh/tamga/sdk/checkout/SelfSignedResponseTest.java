@@ -34,6 +34,15 @@ class SelfSignedResponseTest {
   }
 
   private void verifySigned(String body, byte[] requestBody, String keyId) {
+    verifySignedWith(keys, body, requestBody, keyId);
+  }
+
+  private void verifySignedWith(SigningKeySet trusted, String body, String keyId) {
+    verifySignedWith(trusted, body, null, keyId);
+  }
+
+  private void verifySignedWith(SigningKeySet trusted, String body, byte[] requestBody,
+      String keyId) {
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
     String digest = ResponseSignatureVerifier.sha256Digest(bytes);
     String covered = requestBody == null ? ""
@@ -53,7 +62,7 @@ class SelfSignedResponseTest {
     ed.update(message, 0, message.length);
     String signature = "sig1=:" + Base64.getEncoder().encodeToString(ed.generateSignature()) + ":";
 
-    ResponseSignatureVerifier.verify(keys, "post", PATH, requestBody, NONCE, 200, digest,
+    ResponseSignatureVerifier.verify(trusted, "post", PATH, requestBody, NONCE, 200, digest,
         "sig1=" + params, signature, bytes);
   }
 
@@ -128,5 +137,17 @@ class SelfSignedResponseTest {
         "sig1=:A==:", new byte[] {1}))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
         .hasMessageContaining("base64");
+  }
+
+  @Test
+  void namedKeyThatDoesNotVerifyFallsBackToTheOtherKeysInTheSet() {
+    Ed25519PrivateKeyParameters other = OfflineFiles.newSigningKey();
+    SigningKeySet both = OfflineFiles.keySetOf(other, signer);
+    String otherKeyId = both.keyIds().get(0);
+
+    // The signature is the signer's, but the response names the other key's id.
+    assertThatCode(() -> verifySignedWith(both,
+        "{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", otherKeyId))
+        .doesNotThrowAnyException();
   }
 }

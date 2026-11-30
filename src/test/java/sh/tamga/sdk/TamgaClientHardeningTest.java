@@ -560,4 +560,71 @@ class TamgaClientHardeningTest {
     assertThat(builder().httpClient(new okhttp3.OkHttpClient()).build().toString())
         .contains("acct-123");
   }
+
+  @Test
+  void validationWithNoOptionsAndPinStillAssertsTheProduct() throws Exception {
+    enqueue(validation(OTHER_PRODUCT, "VALID", true));
+
+    ValidationResult result = builder().productId(PRODUCT).build().validateById("lic-1", null);
+
+    assertThat(result.meta().code()).isEqualTo(ValidationCode.PRODUCT_SCOPE_MISMATCH);
+    assertThat(body(server.takeRequest()).get("meta").get("scope").get("product").asText())
+        .isEqualTo(PRODUCT);
+  }
+
+  @Test
+  void anUnpinnedUnscopedValidationIsNeverRelabelled() throws Exception {
+    enqueue(validation(OTHER_PRODUCT, "VALID", true));
+    enqueue(validation(OTHER_PRODUCT, "VALID", true));
+
+    TamgaClient client = builder().build();
+
+    assertThat(client.validateByKey("K", Scope.none()).valid()).isTrue();
+    assertThat(client.validateById("lic-1", ValidateOptions.defaults()
+        .withScope(Scope.none().withUser("u"))).valid()).isTrue();
+    assertThat(body(server.takeRequest()).has("scope")).isFalse();
+  }
+
+  @Test
+  void builderDescribesAnUnparseableHostAndAnOtpWithoutLeakingIt() {
+    TamgaClient.Builder invalid = TamgaClient.builder("acct-1").host("http://[bad")
+        .auth(AuthTransport.licenseKey("k")).otp("123456");
+
+    assertThat(invalid.toString()).contains("<invalid>").contains("otp=***")
+        .doesNotContain("123456");
+  }
+
+  @Test
+  void customAuthTransportIsNotTreatedAsLicenseKey() throws Exception {
+    server.enqueue(new MockResponse.Builder().code(200).body("PEM").build());
+    AuthTransport custom = (url, request) -> request.header("Authorization", "Custom x");
+
+    builder().auth(custom).build().checkOutLicense("lic-1", null);
+
+    assertThat(server.takeRequest().getUrl().queryParameter("encrypt")).isEqualTo("false");
+  }
+
+  @Test
+  void proofResultWithoutMetaCarriesNoProofs() throws Exception {
+    enqueue("{\"data\":{\"id\":\"m-1\",\"type\":\"machines\",\"attributes\":{}}}");
+
+    OfflineProofResult result = builder().build().generateOfflineProof("m-1", null);
+
+    assertThat(result.proof()).isNull();
+    assertThat(result.proofV2()).isNull();
+  }
+
+  @Test
+  void activationWhoseValidationReplyCarriesNoVerdictIsRefused() throws Exception {
+    enqueue(machineBody());
+    enqueue("{\"data\":{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{}}}");
+    server.enqueue(new MockResponse.Builder().code(204).build());
+
+    assertThatThrownBy(() -> builder().build()
+        .activateMachine(CreateMachineOptions.of("fp-1", "lic-1"), null))
+        .isInstanceOf(TamgaActivationRejectedException.class)
+        .satisfies(e -> assertThat(((TamgaActivationRejectedException) e).code())
+            .isEqualTo(ValidationCode.UNKNOWN));
+    assertThat(server.getRequestCount()).isEqualTo(3);
+  }
 }
