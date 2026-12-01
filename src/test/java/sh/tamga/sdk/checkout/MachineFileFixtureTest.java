@@ -64,7 +64,11 @@ class MachineFileFixtureTest {
   }
 
   private static Machine.MachineWithClaims open(Fixture fixture, long nowUnixSeconds) {
-    return MachineFile.parse(fixture.pem()).verifyWithClaims(fixture.scheme(),
+    // Legacy, no ids: these server-minted files predate license_id/policy_id (2026-09-06), so the
+    // public entry points reject them. They still prove the signature, decryption and expiry
+    // stages against real wire bytes, through the package-private seam.
+    // TODO: swap in server-regenerated fixtures when the API team supplies them.
+    return MachineFile.parse(fixture.pem()).verifyLegacyWithoutIdsForTests(fixture.scheme(),
         fixture.publicKey(), fixture.licenseKey(), fixture.fingerprint(), nowUnixSeconds);
   }
 
@@ -280,5 +284,21 @@ class MachineFileFixtureTest {
     assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_SIGN, fixture.publicKey())).isTrue();
     assertThatThrownBy(() -> file.verify(LicenseScheme.RSA_2048_JWT_RS256, fixture.publicKey()))
         .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
+  }
+
+  /**
+   * The behaviour change this round introduces: every public verify entry point rejects a machine
+   * file without the signed {@code license_id}/{@code policy_id}, and the server-minted fixtures
+   * are exactly such files. They must be checked out again.
+   */
+  @ParameterizedTest
+  @MethodSource("validFixtures")
+  void publicVerifyRejectsTheLegacyFixturesThatLackTheIds(Fixture fixture) {
+    MachineFile file = MachineFile.parse(fixture.pem());
+
+    assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
+        fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining("license_id").hasMessageContaining("check the machine file out");
   }
 }

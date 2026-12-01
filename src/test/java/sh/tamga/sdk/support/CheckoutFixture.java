@@ -29,6 +29,16 @@ public final class CheckoutFixture {
   /** The product and policy every license payload built here belongs to. */
   public static final String PRODUCT_ID = "01936f3e-0000-7000-8000-00000000d001";
   public static final String POLICY_ID = "01936f3e-0000-7000-8000-00000000c001";
+  /** The license every machine payload built here belongs to. */
+  public static final String LICENSE_ID = "01936f3e-0000-7000-8000-00000000b001";
+
+  /**
+   * The signed ids a machine file has carried since the server added them (2026-09-06). Every
+   * machine payload built here has them; the server-minted fixtures under
+   * {@code machine-file-fixtures} do not and are only used through a test seam.
+   */
+  private static final String MACHINE_IDS = "\"license_id\":\"" + LICENSE_ID
+      + "\",\"policy_id\":\"" + POLICY_ID + "\"";
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -209,7 +219,8 @@ public final class CheckoutFixture {
   /** As {@link #machinePayloadJson(String, Long)}, naming the signing key the file claims. */
   public static byte[] machinePayloadJson(String fingerprint, Long exp, String kid) {
     String json = "{\"data\":{\"id\":\"mach_123\",\"type\":\"machines\",\"attributes\":{"
-        + "\"fingerprint\":\"" + fingerprint + "\",\"heartbeat_status\":\"NOT_STARTED\"}},"
+        + "\"fingerprint\":\"" + fingerprint + "\",\"heartbeat_status\":\"NOT_STARTED\","
+        + MACHINE_IDS + "}},"
         + machineMeta(exp, kid) + "}";
     return json.getBytes(StandardCharsets.UTF_8);
   }
@@ -224,7 +235,8 @@ public final class CheckoutFixture {
         + "\"platform\":\"linux-x86_64\",\"heartbeat_status\":\"ALIVE\","
         + "\"last_heartbeat_at\":\"2026-08-01T12:00:00.500Z\","
         + "\"last_check_out_at\":\"2026-07-15T09:30:00Z\","
-        + "\"metadata\":{\"region\":\"eu-west-1\",\"cores\":8,\"gpu\":false}}},"
+        + "\"metadata\":{\"region\":\"eu-west-1\",\"cores\":8,\"gpu\":false},"
+        + MACHINE_IDS + "}},"
         + machineMeta(null, "test-kid") + "}";
     return json.getBytes(StandardCharsets.UTF_8);
   }

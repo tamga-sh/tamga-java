@@ -112,23 +112,92 @@ class MachineFileHardeningTest {
             .build()))
         .isInstanceOf(TamgaCheckoutException.PolicyMismatchException.class);
 
-    Map<String, Object> bare = OfflineFiles.machineAttributes();
-    bare.remove("license_id");
-    bare.remove("policy_id");
-    assertThatThrownBy(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
+    Map<String, Object> noLicense = withoutId("license_id");
+    Map<String, Object> noPolicy = withoutId("policy_id");
+    assertThatThrownBy(() -> MachineFile.parse(machine(noLicense, false)).verifyWithClaims(keys,
         OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, MachineVerifyOptions.builder()
             .expectedLicenseId(OfflineFiles.LICENSE_ID).nowUnixSeconds(NOW).build()))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
         .hasMessageContaining("license_id");
-    assertThatThrownBy(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
+    assertThatThrownBy(() -> MachineFile.parse(machine(noPolicy, false)).verifyWithClaims(keys,
         OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, MachineVerifyOptions.builder()
             .expectedPolicyIds(Collections.singleton(OfflineFiles.POLICY_ID))
             .nowUnixSeconds(NOW).build()))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
         .hasMessageContaining("policy_id");
-    // With no expectations a stand-alone verify may leave them absent (TODO-MACH-IDS).
-    assertThatCode(() -> MachineFile.parse(machine(bare, false)).verifyWithClaims(keys,
-        OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW)).doesNotThrowAnyException();
+  }
+
+  // ---------------------------------------------------------------- ids are required everywhere
+
+  private static final String[] MISSING_ID_FIELDS = {"license_id", "policy_id"};
+
+  private Map<String, Object> withoutId(String field) {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.remove(field);
+    return attrs;
+  }
+
+  @Test
+  void everyStandAloneVerifyEntryPointRequiresTheLicenseAndPolicyIds() {
+    for (String field : MISSING_ID_FIELDS) {
+      for (boolean encrypted : new boolean[] {false, true}) {
+        MachineFile file = MachineFile.parse(machine(withoutId(field), encrypted));
+        final byte[] ed25519Key = signer.generatePublicKey().getEncoded();
+
+        assertPayloadErrorNaming(field, () -> file.verifyAndDecrypt(keys, OfflineFiles.LICENSE_KEY,
+            OfflineFiles.FINGERPRINT));
+        assertPayloadErrorNaming(field, () -> file.verifyWithClaims(keys, OfflineFiles.LICENSE_KEY,
+            OfflineFiles.FINGERPRINT, NOW));
+        assertPayloadErrorNaming(field, () -> file.verifyWithClaims(keys, OfflineFiles.LICENSE_KEY,
+            OfflineFiles.FINGERPRINT, MachineVerifyOptions.defaults()));
+        assertPayloadErrorNaming(field, () -> file.verifyAndDecrypt(
+            sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN, ed25519Key, OfflineFiles.LICENSE_KEY,
+            OfflineFiles.FINGERPRINT));
+        assertPayloadErrorNaming(field, () -> file.verifyWithClaims(
+            sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN, ed25519Key, OfflineFiles.LICENSE_KEY,
+            OfflineFiles.FINGERPRINT, NOW));
+      }
+    }
+  }
+
+  @Test
+  void pairHelperRequiresTheLicenseAndPolicyIdsOnTheMachineFile() {
+    for (String field : MISSING_ID_FIELDS) {
+      assertPayloadErrorNaming(field, () -> OfflineCheckout.verifyLicenseAndMachine(license(false),
+          machine(withoutId(field), false), OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT,
+          keys, licenseOptions()));
+    }
+  }
+
+  @Test
+  void anIdThatIsNotTextIsPayloadErrorToo() {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.put("license_id", 42);
+
+    assertPayloadErrorNaming("license_id", () -> MachineFile.parse(machine(attrs, false))
+        .verifyWithClaims(keys, OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW));
+  }
+
+  @Test
+  void fullyFormedMachineFileStillVerifiesStandAlone() {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.put("owner_id", "owner-1");
+    attrs.put("group_id", "group-1");
+    attrs.put("environment_id", "env-1");
+
+    VerifiedMachineFile verified = MachineFile.parse(machine(attrs, false))
+        .verifyWithClaims(keys, OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW);
+
+    assertThat(verified.machine().licenseId()).isEqualTo(OfflineFiles.LICENSE_ID);
+    assertThat(verified.machine().policyId()).isEqualTo(OfflineFiles.POLICY_ID);
+  }
+
+  /** A signed id absent from the payload must be an error naming it, never a pass. */
+  private static void assertPayloadErrorNaming(String field, Runnable verify) {
+    assertThatThrownBy(verify::run)
+        .describedAs("missing %s", field)
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
+        .hasMessageContaining(field);
   }
 
   @Test

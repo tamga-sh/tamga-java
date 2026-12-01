@@ -658,11 +658,15 @@ only "some license of this account". The contract lives in
   future check are always on and not options.
 - **Check order**: signature, encryption, decode, shape, key compare, product/policy, exp/iat,
   license state, entitlements. Product/policy errors never carry the license.
-- **A verified `.lic` must carry `policy_id` and `product_id`** (payload error otherwise). A
-  verified `.machine` is NOT required to carry `license_id`/`policy_id`: the server-produced
-  fixtures in `src/test/resources/machine-file-fixtures` carry neither, so requiring them would
-  reject every such file. `OfflineCheckout.verifyLicenseAndMachine` and the `expected*` options fail
-  on their absence instead. Re-check against a current server before tightening.
+- **A verified `.lic` must carry `policy_id` and `product_id`, and a verified `.machine` must carry
+  `license_id` and `policy_id`** at EVERY verify entry point (payload error otherwise, never a
+  pass). The server signs the machine ids since 2026-09-06 (tamga-api `MachineResource`), so an
+  older cached file is rejected and must be checked out again. The twelve server-minted fixtures in
+  `src/test/resources/machine-file-fixtures` predate the ids: they are "legacy, no ids" and are only
+  opened through the package-private `MachineFile.verifyLegacyWithoutIdsForTests` seam (signature,
+  decryption and expiry stages). Every other test builds fully formed files with its own signer
+  (`OfflineFiles`, `CheckoutFixture`). TODO: swap in server-regenerated fixtures and delete the
+  seam when the API team supplies them.
 - **Those fixtures have `exp` one hour before `iat`**, so no clock both accepts their `iat` and
   precedes their `exp`; `MachineFileFixtureTest` opens expired ones only at expired times.
 - **Response signing** (`TamgaClient.Builder.responseSigning`) lives in `Transport` and
@@ -678,8 +682,7 @@ only "some license of this account". The contract lives in
   `product_id`/`policy_id` is absent OR different is `*_SCOPE_MISMATCH`. Entitlement matching in
   `requiredEntitlements` is exact and case-sensitive.
 - **A failed rollback is `TamgaActivationRollbackFailedException`** (`ACTIVATION_ROLLBACK_FAILED`),
-  not a flag on the refusal. `TODO-MACH-IDS`: `.machine` ids are required only by the pair helper
-  and the `expected*` options until the server-produced fixtures are regenerated.
+  not a flag on the refusal.
 - **Trust anchor.** A key set fetched at runtime is only trustworthy in a backend the vendor
   controls; an installed application verifies only against keys compiled into its build and never
   merges fetched keys into that set. Do not write advice to "refetch on `UnknownSigningKey`" aimed at

@@ -225,7 +225,7 @@ public final class MachineFile {
 
     // Already validated by verify() above; re-parsed here only to read the encoding prefix.
     MachineFileAlg alg = MachineFileAlg.parse(certificate.alg, scheme);
-    return decodeVerified(alg, licenseKey, fingerprint, options);
+    return decodeVerified(alg, licenseKey, fingerprint, options, true);
   }
 
   /**
@@ -277,12 +277,36 @@ public final class MachineFile {
         publicKey -> signature != null && Ed25519.verify(publicKey, message, signature),
         () -> unverifiedKeyId(alg, licenseKey, fingerprint));
 
-    Machine.MachineWithClaims result = decodeVerified(alg, licenseKey, fingerprint, options);
+    Machine.MachineWithClaims result =
+        decodeVerified(alg, licenseKey, fingerprint, options, true);
     return new VerifiedMachineFile(result.machine(), result.claims(), entry.key(), result.raw());
   }
 
+  /**
+   * Test seam, deliberately package-private and not part of the API: verifies the signature,
+   * decrypts and checks time and fingerprint exactly like the public entry points, but does NOT
+   * require the signed {@code license_id} and {@code policy_id}.
+   *
+   * <p>It exists for one reason. The twelve server-minted fixtures under {@code
+   * src/test/resources/machine-file-fixtures} predate those ids (the server added them on
+   * 2026-09-06) and are the only real-wire evidence the signature and decryption stages have, so
+   * they are still exercised -- through here, labelled "legacy, no ids". Every public method
+   * rejects such a file.
+   *
+   * <p>TODO: swap the legacy fixtures for server-regenerated ones when the API team supplies
+   * them, then delete this method.
+   */
+  Machine.MachineWithClaims verifyLegacyWithoutIdsForTests(LicenseScheme scheme,
+      byte[] publicKey, String licenseKey, String fingerprint, long nowUnixSeconds) {
+    if (!verify(scheme, publicKey)) {
+      throw new TamgaCheckoutException.SignatureVerificationException();
+    }
+    return decodeVerified(MachineFileAlg.parse(certificate.alg, scheme), licenseKey, fingerprint,
+        MachineVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build(), false);
+  }
+
   private Machine.MachineWithClaims decodeVerified(MachineFileAlg alg, String licenseKey,
-      String fingerprint, MachineVerifyOptions options) {
+      String fingerprint, MachineVerifyOptions options, boolean requireIds) {
     if (options.requireEncrypted() && !alg.isEncrypted()) {
       throw new TamgaCheckoutException.EncryptionRequiredException();
     }
@@ -307,6 +331,10 @@ public final class MachineFile {
     } catch (IOException e) {
       throw new TamgaCheckoutException.OfflineFileFormatException(
           "Machine file payload JSON is malformed: " + e.getMessage(), e);
+    }
+
+    if (requireIds) {
+      requireSignedIds(result);
     }
 
     Machine machine = result.machine();
@@ -335,6 +363,24 @@ public final class MachineFile {
     }
 
     return result;
+  }
+
+  /**
+   * The server signs {@code license_id} and {@code policy_id} into every machine file it has
+   * issued since 2026-09-06, so a file without them is not a file this SDK can bind to anything.
+   * Absent (or not text) is a payload error, never a pass; a file issued earlier has to be checked
+   * out again.
+   */
+  private static void requireSignedIds(Machine.MachineWithClaims result) {
+    JsonNode attrs = result.raw().path("data").path("attributes");
+    for (String field : new String[] {"license_id", "policy_id"}) {
+      JsonNode id = attrs.get(field);
+      if (id == null || !id.isTextual() || id.asText().isEmpty()) {
+        throw new TamgaCheckoutException.OfflineFileFormatException(
+            "The machine file carries no signed " + field + ". Files issued before 2026-09-06"
+                + " lack it; check the machine file out again.");
+      }
+    }
   }
 
   private static void checkBinding(Machine machine, MachineVerifyOptions options) {

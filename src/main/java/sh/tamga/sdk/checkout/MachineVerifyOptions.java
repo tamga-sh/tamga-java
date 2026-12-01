@@ -104,7 +104,9 @@ public final class MachineVerifyOptions {
 
     /**
      * Requires the signed {@code license_id} to equal this; otherwise {@code LICENSE_MISMATCH}.
-     * A file that does not carry the field fails the check rather than passing it.
+     * Every verified machine file must carry {@code license_id} and {@code policy_id} (a file
+     * without them is a payload error whatever the options say), so this compares, it never
+     * decides whether the id is present.
      */
     public Builder expectedLicenseId(String value) {
       this.expectedLicenseId = value;

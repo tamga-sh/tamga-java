@@ -276,10 +276,9 @@ public final class Machine {
    * As {@link #parseResourcePayload(byte[])}, also returning the signed claims and the whole
    * parsed payload.
    *
-   * <p>{@code license_id} and {@code policy_id} are read when present but not required here: the
-   * server-produced fixtures in this repository's test resources carry neither, and rejecting them
-   * would reject every file such a server issued. Callers that need them -- the pair verifier,
-   * {@code expectedLicenseId} -- fail on their absence instead.
+   * <p>{@code license_id} and {@code policy_id} are read when present. This parser does not
+   * require them; {@code MachineFile}, the verify entry point, does, and rejects a file without
+   * them.
    *
    * @throws IOException if the payload is malformed or lacks its signed {@code meta} claims.
    */
