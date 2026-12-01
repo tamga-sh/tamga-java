@@ -322,4 +322,13 @@ class MachineFileHardeningTest {
     assertThat(verified.machine().groupId()).isEqualTo("g-1");
     assertThat(verified.machine().environmentId()).isEqualTo("e-1");
   }
+
+  @Test
+  void emptyIdIsPayloadErrorToo() {
+    Map<String, Object> attrs = OfflineFiles.machineAttributes();
+    attrs.put("policy_id", "");
+
+    assertPayloadErrorNaming("policy_id", () -> MachineFile.parse(machine(attrs, false))
+        .verifyWithClaims(keys, OfflineFiles.LICENSE_KEY, OfflineFiles.FINGERPRINT, NOW));
+  }
 }

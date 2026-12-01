@@ -301,4 +301,21 @@ class MachineFileFixtureTest {
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
         .hasMessageContaining("license_id").hasMessageContaining("check the machine file out");
   }
+
+  @ParameterizedTest
+  @MethodSource("validFixtures")
+  void legacySeamStillRefusesBadSignature(Fixture fixture) {
+    MachineFile file = MachineMutation.tampered(fixture);
+
+    assertThatThrownBy(() -> file.verifyLegacyWithoutIdsForTests(fixture.scheme(),
+        fixture.publicKey(), fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
+        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+  }
+
+  /** Builds the tampered-enc file the seam must still refuse. */
+  private static final class MachineMutation {
+    static MachineFile tampered(Fixture fixture) {
+      return MachineFile.parse(MachineFixtures.withTamperedEnc(fixture));
+    }
+  }
 }
