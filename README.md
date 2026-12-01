@@ -559,6 +559,11 @@ machine.fingerprint();
 machine.heartbeatStatus();
 ```
 
+**A machine file must carry its `license_id` and `policy_id`.** Every verify entry point rejects a
+file whose signed payload lacks either, with an `OfflineFileFormatException`, rather than passing
+it. The server has signed both since 2026-09-06, so a machine file issued before that date — one
+an application cached long ago — is rejected and must be checked out again.
+
 **Always compare the file with the machine.** A plain machine file's signature is as good on every
 machine it is copied to; the fingerprint inside it is the only thing that binds it to one. The
 verifiers therefore compare the fingerprint you pass with the signed one and throw
