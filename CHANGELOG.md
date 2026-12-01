@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/tamga-sh/tamga-java/compare/v1.6.0...v1.6.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **transport:** request the identity encoding so a signed response is hashed exactly as received ([#72](https://github.com/tamga-sh/tamga-java/issues/72)) ([6e29819](https://github.com/tamga-sh/tamga-java/commit/6e29819e19e885cc26c855521a3ebc1fff4c6468))
+
 ## [1.6.0](https://github.com/tamga-sh/tamga-java/compare/v1.5.1...v1.6.0) (2026-12-01)
 
 
