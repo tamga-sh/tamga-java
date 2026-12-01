@@ -283,7 +283,9 @@ public class TamgaApiException extends RuntimeException {
 
   /**
    * The account holds no signing key for this operation. HTTP 422, raised by license and machine
-   * check-out and by offline-proof generation.
+   * check-out, by offline-proof generation, and by the validation endpoints when a signed
+   * response was requested: the server never answers unsigned in that case, so this surfaces as
+   * a typed error whatever the client's {@code require} setting, never as a silent downgrade.
    *
    * <p>The server now refuses rather than signing with nothing. Pre-patch servers issued such files
    * anyway with {@code keyId("")} ({@code e3b0c44298fc1c14}) as the {@code kid}, which the checkout

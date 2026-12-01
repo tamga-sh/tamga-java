@@ -627,4 +627,66 @@ class TamgaClientHardeningTest {
             .isEqualTo(ValidationCode.UNKNOWN));
     assertThat(server.getRequestCount()).isEqualTo(3);
   }
+
+  // ------------------------------------------------------------- server error mapping (section E)
+
+  @Test
+  void everyRequestAsksForTheIdentityEncodingSoTheDigestCoversTheBytesReceived() throws Exception {
+    enqueue(validation(PRODUCT, "VALID", true));
+    enqueue(validation(PRODUCT, "VALID", true));
+    server.enqueue(new MockResponse.Builder().code(200).body("PEM").build());
+
+    TamgaClient client = builder().build();
+    client.validateByKey("K");
+    client.quickValidate("lic-1");
+    client.checkOutLicense("lic-1", null);
+
+    for (int i = 0; i < 3; i++) {
+      assertThat(server.takeRequest().getHeaders().get("Accept-Encoding")).isEqualTo("identity");
+    }
+  }
+
+  @Test
+  void bodyInvalidIs422KeyedOnItsCodeNotOnStatus() throws Exception {
+    enqueueError(422, "BODY_INVALID");
+
+    TamgaClient client = builder().build();
+    assertThatThrownBy(() -> client.validateByKey("K", Scope.none().withProduct(PRODUCT)))
+        .isInstanceOf(TamgaApiException.class)
+        .satisfies(e -> {
+          TamgaApiException api = (TamgaApiException) e;
+          assertThat(api.code()).isEqualTo("BODY_INVALID");
+          assertThat(api.httpStatus()).isEqualTo(422);
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {401, 422})
+  void suspendedAndExpiredLicensesMapToTheSameTypedErrorAtBothStatuses(int status) {
+    enqueueError(status, "LICENSE_SUSPENDED");
+    enqueueError(status, "LICENSE_EXPIRED");
+    TamgaClient client = builder().build();
+
+    assertThatThrownBy(() -> client.validateByKey("K"))
+        .isInstanceOf(TamgaApiException.LicenseSuspendedException.class)
+        .satisfies(e -> assertThat(((TamgaApiException) e).httpStatus()).isEqualTo(status));
+    assertThatThrownBy(() -> client.validateByKey("K"))
+        .isInstanceOf(TamgaApiException.LicenseExpiredException.class)
+        .satisfies(e -> assertThat(((TamgaApiException) e).httpStatus()).isEqualTo(status));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void missingSigningKeyIsTypedErrorEvenWhenSignedResponsesAreNotRequired(boolean require)
+      throws Exception {
+    enqueueError(422, "SIGNING_KEY_MISSING");
+    TamgaClient client = builder().responseSigning(
+        SigningKeySet.ofPublicKeys(SIGNING.get("public_key_b64").asText()), require).build();
+
+    // The server never answers unsigned in this case, and the client must not downgrade to an
+    // unverified verdict: a typed error, whatever `require` says.
+    assertThatThrownBy(() -> client.validateByKey("K"))
+        .isInstanceOf(TamgaApiException.SigningKeyMissingException.class);
+    assertThat(server.takeRequest().getHeaders().get("Tamga-Accept-Signature")).isNotNull();
+  }
 }
