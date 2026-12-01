@@ -230,21 +230,10 @@ public final class MachineFixtures {
     }
 
     /**
-     * The {@code kid} claim the signed payload carries.
-     *
-     * <p><b>On a non-Ed25519 fixture this value disagrees with the real server, and must not be
-     * used to claim anything about which key signed the file.</b> {@code check_out_machine.rs}
-     * selects the SIGNING key by scheme (lines 86-99) but derives the {@code kid} from {@code
-     * account.ed25519_public_key} UNCONDITIONALLY (line 127) -- so production emits one kid, the
-     * account's Ed25519 one, for all four schemes. This corpus's generator instead derived each
-     * kid from that file's own signing key, which is why the manifest carries four distinct kids.
-     * Measured, not assumed: all 12 entries satisfy {@code kid == keyId(public_key_b64)}, which
-     * the server's own code cannot produce for the RSA and ECDSA rows.
-     *
-     * <p>What these values legitimately pin is the HASH RULE itself -- see {@code
-     * Ed25519KeyIdTest} -- and nothing else. In particular they are not evidence for any
-     * kid-to-key lookup on a non-Ed25519 machine file, which is exactly why
-     * {@code MachineFile}'s key-set path refuses those files outright.
+     * The {@code kid} claim the signed payload carries: the id of the account's Ed25519 key,
+     * whichever scheme signed the file (as the server derives it, {@code check_out_machine.rs}).
+     * For an Ed25519 fixture it is therefore also the id of the signing key; for the other
+     * schemes it names a key that is not the one in {@link #publicKeyBase64()}.
      */
     public String kid() {
       return entry.get("kid").asText();
@@ -253,6 +242,21 @@ public final class MachineFixtures {
     @Override
     public String toString() {
       return name;
+    }
+
+    /** The machine id the payload's {@code data.id} must carry. */
+    public String machineId() {
+      return entry.get("machine_id").asText();
+    }
+
+    /** The license id the payload's {@code license_id} must carry. */
+    public String licenseId() {
+      return entry.get("license_id").asText();
+    }
+
+    /** The policy id the payload's {@code policy_id} must carry. */
+    public String policyId() {
+      return entry.get("policy_id").asText();
     }
   }
 }
