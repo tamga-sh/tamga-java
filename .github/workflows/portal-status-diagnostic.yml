@@ -1,0 +1,41 @@
+name: Portal status diagnostic (temporary, read-only)
+
+# TEMPORARY. Reads the state of ONE Central Portal deployment (the v1.5.1 upload) and prints only
+# its deploymentState and error messages. It makes a single GET, never publishes or drops anything,
+# and uses only the two Central Portal token secrets -- not the signing key or its passphrase.
+# Removed again by the follow-up pull request as soon as the answer is known.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    name: Read deployment state
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the deployment state
+        env:
+          PORTAL_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          PORTAL_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          DEPLOYMENT_ID: 781ee40e-a32b-4661-a208-78cd1fa51f7f
+        run: |
+          TOKEN=$(printf '%s:%s' "$PORTAL_USER" "$PORTAL_PASS" | base64 | tr -d '\n')
+          echo "::add-mask::$TOKEN"
+          code=$(curl -sS -m 30 -X GET -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" \
+            "https://central.sonatype.com/api/v1/publisher/status?id=${DEPLOYMENT_ID}") || code="curl-failed"
+          echo "HTTP status: $code"
+          python3 - <<'PY'
+          import json
+          try:
+              body = json.load(open("response.json"))
+          except Exception:
+              print("response was not JSON")
+              raise SystemExit(0)
+          print("deploymentState:", body.get("deploymentState"))
+          print("errors:", json.dumps(body.get("errors"), indent=2))
+          PY
