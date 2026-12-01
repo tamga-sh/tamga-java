@@ -481,6 +481,10 @@ public final class Transport {
 
     requestBuilder.method(method, requestBody);
     requestBuilder.header("Accept", accept);
+    // Without this OkHttp adds "Accept-Encoding: gzip" itself and decompresses transparently, so
+    // the bytes this client hashes for a signed response would not be the bytes the server sent.
+    // The server signs responses with no content-coding; ask for exactly that.
+    requestBuilder.header("Accept-Encoding", "identity");
     requestBuilder.header("User-Agent", userAgent);
     requestBuilder.header("Tamga-Version", sanitizeVersion(apiVersion));
     if (otp != null && !otp.isEmpty()) {
