@@ -1,7 +1,8 @@
 name: Portal status diagnostic (temporary, read-only)
 
-# TEMPORARY. Reads the state of ONE Central Portal deployment (the v1.5.1 upload) and prints only
-# its deploymentState and error messages. It makes a single GET, never publishes or drops anything,
+# TEMPORARY. Reads the state of ONE Central Portal deployment (the v1.5.1 release) and prints only
+# its deploymentState and error messages. It makes a single POST to the documented status query
+# (POST /api/v1/publisher/status?id=<deployment id>, read-only), never publishes or drops anything,
 # and uses only the two Central Portal token secrets -- not the signing key or its passphrase.
 # Removed again by the follow-up pull request as soon as the answer is known.
 
@@ -25,7 +26,7 @@ jobs:
         run: |
           TOKEN=$(printf '%s:%s' "$PORTAL_USER" "$PORTAL_PASS" | base64 | tr -d '\n')
           echo "::add-mask::$TOKEN"
-          code=$(curl -sS -m 30 -X GET -o response.json -w '%{http_code}' \
+          code=$(curl -sS -m 30 -X POST -o response.json -w '%{http_code}' \
             -H "Authorization: Bearer $TOKEN" \
             "https://central.sonatype.com/api/v1/publisher/status?id=${DEPLOYMENT_ID}") || code="curl-failed"
           echo "HTTP status: $code"
@@ -34,8 +35,12 @@ jobs:
           try:
               body = json.load(open("response.json"))
           except Exception:
-              print("response was not JSON")
+              raw = open("response.json", errors="replace").read()
+              print("response was not JSON; first 500 characters:")
+              print(raw[:500])
               raise SystemExit(0)
           print("deploymentState:", body.get("deploymentState"))
           print("errors:", json.dumps(body.get("errors"), indent=2))
+          if body.get("deploymentState") is None:
+              print("no deploymentState; response keys:", sorted(body.keys()))
           PY
