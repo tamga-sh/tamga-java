@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/tamga-sh/tamga-java/compare/v1.5.1...v1.6.0) (2026-12-01)
+
+
+### Features
+
+* **checkout:** require license_id and policy_id on every verified machine file ([#66](https://github.com/tamga-sh/tamga-java/issues/66)) ([c067ace](https://github.com/tamga-sh/tamga-java/commit/c067acef2543f19277f54c82ded4e752089b9103))
+
 ## [1.5.1](https://github.com/tamga-sh/tamga-java/compare/v1.5.0...v1.5.1) (2026-11-30)
 
 
