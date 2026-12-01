@@ -1,6 +1,6 @@
 name: Portal status diagnostic (temporary, read-only)
 
-# TEMPORARY. Reads the state of ONE Central Portal deployment (the v1.5.1 upload) and prints only
+# TEMPORARY. Reads the state of ONE Central Portal deployment (the v1.5.1 release) and prints only
 # its deploymentState and error messages. It makes a single POST to the documented status query
 # (POST /api/v1/publisher/status?id=<deployment id>, read-only), never publishes or drops anything,
 # and uses only the two Central Portal token secrets -- not the signing key or its passphrase.
