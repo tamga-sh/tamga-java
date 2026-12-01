@@ -29,15 +29,16 @@ import sh.tamga.sdk.support.MachineFixtures.Fixture;
 class MachineFileFixtureTest {
 
   /**
-   * A time inside every valid fixture's lifetime (iat 1787279069, exp 1787282669), for cases about
-   * something other than expiry. It cannot be earlier: a file "issued" after the trusted clock is
-   * refused as {@code FileNotYetValidException}, which is what a wound-back clock looks like.
+   * Every fixture's {@code meta.iat} (2026-12-01T00:00:00Z), the instant each is evaluated at --
+   * never the wall clock. The claims test asserts the files really carry it. It cannot be earlier:
+   * a file "issued" after the trusted clock is refused as {@code FileNotYetValidException}, which
+   * is what a wound-back clock looks like.
    *
-   * <p>The three expired fixtures carry {@code exp} one hour BEFORE their {@code iat} (the server
-   * generator minted them that way), so there is no instant at which they are both issued and
-   * unexpired; they are only ever opened at times that are expired.
+   * <p>The valid fixtures have {@code exp = iat + 3600}. The three expired ones have {@code exp =
+   * iat - 3600} (the server generator mints them that way), so at {@code iat} they are issued and
+   * already expired.
    */
-  private static final long INSIDE_VALIDITY = 1_787_280_000L;
+  private static final long FIXTURE_IAT = 1_796_083_200L;
 
   /** Must equal {@link LicenseFile#CLOCK_SKEW_TOLERANCE_SECONDS} -- pinned by the tests below. */
   private static final long EXPECTED_SKEW_TOLERANCE = 60L;
@@ -64,11 +65,7 @@ class MachineFileFixtureTest {
   }
 
   private static Machine.MachineWithClaims open(Fixture fixture, long nowUnixSeconds) {
-    // Legacy, no ids: these server-minted files predate license_id/policy_id (2026-09-06), so the
-    // public entry points reject them. They still prove the signature, decryption and expiry
-    // stages against real wire bytes, through the package-private seam.
-    // TODO: swap in server-regenerated fixtures when the API team supplies them.
-    return MachineFile.parse(fixture.pem()).verifyLegacyWithoutIdsForTests(fixture.scheme(),
+    return MachineFile.parse(fixture.pem()).verifyWithClaims(fixture.scheme(),
         fixture.publicKey(), fixture.licenseKey(), fixture.fingerprint(), nowUnixSeconds);
   }
 
@@ -109,14 +106,24 @@ class MachineFileFixtureTest {
   @ParameterizedTest
   @MethodSource("validFixtures")
   void verifyWithClaimsReturnsTheMachineAndItsSignedClaims(Fixture fixture) {
-    Machine.MachineWithClaims result = open(fixture, INSIDE_VALIDITY);
+    Machine.MachineWithClaims result = open(fixture, FIXTURE_IAT);
 
     assertThat(result.machine().fingerprint()).isEqualTo(fixture.fingerprint());
-    assertThat(result.machine().id()).isNotBlank();
+    assertThat(result.machine().id()).isEqualTo(fixture.machineId());
+    assertThat(result.machine().licenseId()).isEqualTo(fixture.licenseId());
+    assertThat(result.machine().policyId()).isEqualTo(fixture.policyId());
+    assertThat(result.machine().ownerId()).isNull();
+    assertThat(result.machine().groupId()).isNull();
+    assertThat(result.machine().environmentId()).isNull();
+    // A machine that has not heartbeated yet is the state the server really emits for these files.
+    assertThat(result.machine().heartbeatStatus())
+        .isEqualTo(sh.tamga.sdk.model.HeartbeatStatus.NOT_STARTED);
+    assertThat(result.machine().lastHeartbeatAt()).isNull();
+    assertThat(result.machine().nextHeartbeatAt()).isNull();
     assertThat(result.claims().keyId()).isEqualTo(fixture.kid());
     assertThat(result.claims().id()).isNotBlank();
-    assertThat(result.claims().issuedAt()).isPositive();
-    assertThat(result.claims().expiresAt()).isNotNull();
+    assertThat(result.claims().issuedAt()).isEqualTo(FIXTURE_IAT);
+    assertThat(result.claims().expiresAt()).isEqualTo(FIXTURE_IAT + 3600L);
   }
 
   /**
@@ -128,9 +135,7 @@ class MachineFileFixtureTest {
   @ParameterizedTest
   @MethodSource("expiredFixtures")
   void expiredFileIsRejectedAsExpiredNotAsForged(Fixture fixture) {
-    long now = System.currentTimeMillis() / 1000L;
-
-    assertThatThrownBy(() -> open(fixture, now))
+    assertThatThrownBy(() -> open(fixture, FIXTURE_IAT))
         .isInstanceOf(TamgaCheckoutException.LicenseFileExpiredException.class);
   }
 
@@ -142,7 +147,7 @@ class MachineFileFixtureTest {
   @ParameterizedTest
   @MethodSource("expiredFixtures")
   void clockBeforeTheFileWasIssuedIsRefusedAsNotYetValidNotAsExpired(Fixture fixture) {
-    long beforeIssue = 1_787_275_469L;
+    long beforeIssue = FIXTURE_IAT - 3600L;
 
     assertThatThrownBy(() -> open(fixture, beforeIssue))
         .isInstanceOf(TamgaCheckoutException.FileNotYetValidException.class);
@@ -155,7 +160,7 @@ class MachineFileFixtureTest {
   @ParameterizedTest
   @MethodSource("validFixtures")
   void expiryToleratesExactlyTheSharedClockSkewAllowanceAndNoMore(Fixture fixture) {
-    long expiresAt = open(fixture, INSIDE_VALIDITY).claims().expiresAt();
+    long expiresAt = open(fixture, FIXTURE_IAT).claims().expiresAt();
 
     assertThatCode(() -> open(fixture, expiresAt + EXPECTED_SKEW_TOLERANCE))
         .doesNotThrowAnyException();
@@ -174,7 +179,7 @@ class MachineFileFixtureTest {
     MachineFile file = MachineFile.parse(fixture.pem());
 
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        fixture.licenseKey(), fixture.fingerprint() + "-wrong", INSIDE_VALIDITY))
+        fixture.licenseKey(), fixture.fingerprint() + "-wrong", FIXTURE_IAT))
         .isInstanceOf(TamgaCheckoutException.DecryptionException.class);
   }
 
@@ -185,7 +190,7 @@ class MachineFileFixtureTest {
     MachineFile file = MachineFile.parse(fixture.pem());
 
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        "TAMGA-NOT-THE-RIGHT-KEY", fixture.fingerprint(), INSIDE_VALIDITY))
+        "TAMGA-NOT-THE-RIGHT-KEY", fixture.fingerprint(), FIXTURE_IAT))
         .isInstanceOf(TamgaCheckoutException.DecryptionException.class);
   }
 
@@ -202,7 +207,7 @@ class MachineFileFixtureTest {
 
     assertThat(file.verify(fixture.scheme(), fixture.publicKey())).isFalse();
     assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
+        fixture.licenseKey(), fixture.fingerprint(), FIXTURE_IAT))
         .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
@@ -284,38 +289,5 @@ class MachineFileFixtureTest {
     assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_SIGN, fixture.publicKey())).isTrue();
     assertThatThrownBy(() -> file.verify(LicenseScheme.RSA_2048_JWT_RS256, fixture.publicKey()))
         .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
-  }
-
-  /**
-   * The behaviour change this round introduces: every public verify entry point rejects a machine
-   * file without the signed {@code license_id}/{@code policy_id}, and the server-minted fixtures
-   * are exactly such files. They must be checked out again.
-   */
-  @ParameterizedTest
-  @MethodSource("validFixtures")
-  void publicVerifyRejectsTheLegacyFixturesThatLackTheIds(Fixture fixture) {
-    MachineFile file = MachineFile.parse(fixture.pem());
-
-    assertThatThrownBy(() -> file.verifyWithClaims(fixture.scheme(), fixture.publicKey(),
-        fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
-        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class)
-        .hasMessageContaining("license_id").hasMessageContaining("check the machine file out");
-  }
-
-  @ParameterizedTest
-  @MethodSource("validFixtures")
-  void legacySeamStillRefusesBadSignature(Fixture fixture) {
-    MachineFile file = MachineMutation.tampered(fixture);
-
-    assertThatThrownBy(() -> file.verifyLegacyWithoutIdsForTests(fixture.scheme(),
-        fixture.publicKey(), fixture.licenseKey(), fixture.fingerprint(), INSIDE_VALIDITY))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
-  }
-
-  /** Builds the tampered-enc file the seam must still refuse. */
-  private static final class MachineMutation {
-    static MachineFile tampered(Fixture fixture) {
-      return MachineFile.parse(MachineFixtures.withTamperedEnc(fixture));
-    }
   }
 }
