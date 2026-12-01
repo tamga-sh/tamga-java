@@ -95,18 +95,26 @@ class Ed25519KeyIdTest {
   }
 
   @Test
-  void keyIdReproducesEveryServerProducedFixturesId() {
-    // A second, independent corroboration of the HASH RULE from server-produced data, across four
-    // key encodings the vectors above do not cover (a 65-byte SEC1 point, PKCS#1 RSA, Ed25519).
-    //
-    // The hash rule is the ONLY thing these entries may be used for. Their kids are not what
-    // production emits for a non-Ed25519 file -- check_out_machine.rs derives the claim from the
-    // account's Ed25519 key whatever scheme signed the bytes, so the server emits one kid where
-    // this corpus carries four. See MachineFixtures.Fixture#kid.
+  void keyIdReproducesTheServerProducedEd25519FixturesId() {
+    // Independent corroboration of the HASH RULE from server-produced data. The server derives the
+    // kid from the account's Ed25519 key whatever scheme signed the file, so only the Ed25519
+    // fixtures' kid is the id of the key in their manifest entry.
     for (MachineFixtures.Fixture fixture : MachineFixtures.all()) {
-      assertThat(Ed25519.keyId(fixture.publicKeyBase64()))
-          .as("%s", fixture.name())
-          .isEqualTo(fixture.kid());
+      if (fixture.scheme() == sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN) {
+        assertThat(Ed25519.keyId(fixture.publicKeyBase64()))
+            .as("%s", fixture.name())
+            .isEqualTo(fixture.kid());
+      }
+    }
+  }
+
+  @Test
+  void nonEd25519FixtureNamesTheAccountsEd25519KeyNotItsOwnSigningKey() {
+    for (MachineFixtures.Fixture fixture : MachineFixtures.all()) {
+      if (fixture.scheme() != sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN) {
+        assertThat(fixture.kid()).as("%s", fixture.name()).matches("[0-9a-f]{16}")
+            .isNotEqualTo(Ed25519.keyId(fixture.publicKeyBase64()));
+      }
     }
   }
 

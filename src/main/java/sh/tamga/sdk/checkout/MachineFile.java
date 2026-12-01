@@ -225,7 +225,7 @@ public final class MachineFile {
 
     // Already validated by verify() above; re-parsed here only to read the encoding prefix.
     MachineFileAlg alg = MachineFileAlg.parse(certificate.alg, scheme);
-    return decodeVerified(alg, licenseKey, fingerprint, options, true);
+    return decodeVerified(alg, licenseKey, fingerprint, options);
   }
 
   /**
@@ -277,36 +277,12 @@ public final class MachineFile {
         publicKey -> signature != null && Ed25519.verify(publicKey, message, signature),
         () -> unverifiedKeyId(alg, licenseKey, fingerprint));
 
-    Machine.MachineWithClaims result =
-        decodeVerified(alg, licenseKey, fingerprint, options, true);
+    Machine.MachineWithClaims result = decodeVerified(alg, licenseKey, fingerprint, options);
     return new VerifiedMachineFile(result.machine(), result.claims(), entry.key(), result.raw());
   }
 
-  /**
-   * Test seam, deliberately package-private and not part of the API: verifies the signature,
-   * decrypts and checks time and fingerprint exactly like the public entry points, but does NOT
-   * require the signed {@code license_id} and {@code policy_id}.
-   *
-   * <p>It exists for one reason. The twelve server-minted fixtures under {@code
-   * src/test/resources/machine-file-fixtures} predate those ids (the server added them on
-   * 2026-09-06) and are the only real-wire evidence the signature and decryption stages have, so
-   * they are still exercised -- through here, labelled "legacy, no ids". Every public method
-   * rejects such a file.
-   *
-   * <p>TODO: swap the legacy fixtures for server-regenerated ones when the API team supplies
-   * them, then delete this method.
-   */
-  Machine.MachineWithClaims verifyLegacyWithoutIdsForTests(LicenseScheme scheme,
-      byte[] publicKey, String licenseKey, String fingerprint, long nowUnixSeconds) {
-    if (!verify(scheme, publicKey)) {
-      throw new TamgaCheckoutException.SignatureVerificationException();
-    }
-    return decodeVerified(MachineFileAlg.parse(certificate.alg, scheme), licenseKey, fingerprint,
-        MachineVerifyOptions.builder().nowUnixSeconds(nowUnixSeconds).build(), false);
-  }
-
   private Machine.MachineWithClaims decodeVerified(MachineFileAlg alg, String licenseKey,
-      String fingerprint, MachineVerifyOptions options, boolean requireIds) {
+      String fingerprint, MachineVerifyOptions options) {
     if (options.requireEncrypted() && !alg.isEncrypted()) {
       throw new TamgaCheckoutException.EncryptionRequiredException();
     }
@@ -333,9 +309,7 @@ public final class MachineFile {
           "Machine file payload JSON is malformed: " + e.getMessage(), e);
     }
 
-    if (requireIds) {
-      requireSignedIds(result);
-    }
+    requireSignedIds(result);
 
     Machine machine = result.machine();
     LicenseFileClaims claims = result.claims();
