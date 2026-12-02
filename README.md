@@ -566,8 +566,8 @@ with a value you control for anything detection cannot see through: containers, 
 (use a deployment id), auto-scaled or ephemeral nodes, CI runners, and per-user rather than
 per-machine licensing. `NoUsableSourceException` lists every source tried and why, so a container
 fails loudly instead of quietly taking the host's identity. On a platform with nothing to try (an
-unsupported one, or Android without the opt-in) the list is empty and `reason()` is
-`not-on-this-platform`.
+unsupported one, Android without the opt-in, or Windows or macOS without JNA) the list is empty and
+`reason()` is `not-on-this-platform`; without JNA, `hint()` names the Maven coordinates to add.
 
 **One source per fingerprint, never a hash of several.** A harmless hardware change then costs a
 seat only if it touches that one source. The result carries `source()` and `strength()`.
@@ -580,6 +580,12 @@ seat only if it touches that one source. The result carries `source()` and `stre
 | `boot-disk-serial` | hardware | Linux, Windows | yes, if the disk has a serial. Some virtual disks have none |
 | `permanent-mac` | hardware-weak | Linux, Windows | yes. On Windows, virtual Ethernet adapters (Hyper-V, VMware, TAP) report the same adapter type as a physical NIC and **may be selected** |
 | `os-machine-id` | os-install | Linux `/etc/machine-id`, Windows `MachineGuid` | yes. **Refused unless you opt in** |
+
+*Where this comes from.* The Linux column was measured as an unprivileged user on a VMware virtual
+machine for the plan's research (a virtual disk there can have no serial at all, and a container has
+no udev). The Windows and macOS columns are the plan's research (no administrator or root needed),
+plus a run as an ordinary user on GitHub's `windows-latest` and `macos-latest` virtual machines in
+this SDK's CI; neither was measured on bare metal, so a physical machine can differ.
 
 Default order, first usable wins: Windows `smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`,
 `permanent-mac`; macOS `platform-uuid`, `smbios-serial`; Linux `boot-disk-serial`, `permanent-mac`.
@@ -617,8 +623,11 @@ your products and a different one for every other vendor. A slug is refused as a
 (`InvalidNamespaceException`); pass the UUID.
 
 **Windows and macOS need JNA, as an optional dependency.** Linux needs nothing. On Windows and macOS
-add the two artifacts below; without them those platforms report every source as
-`not-on-this-platform` with a hint naming the coordinates, and nothing fails to load. They are
+add the two artifacts below; without them `detect()` throws `NoUsableSourceException` with an empty
+attempts list, `reason()` `not-on-this-platform` and `hint()` naming the coordinates (a source you
+pin explicitly is still tried and reports the same hint), and nothing fails to load. If JNA is
+present but cannot start its native support (a read-only temporary directory, say), each source
+reports `io-error` with a hint instead of the error escaping. They are
 optional in the published POM, so a consumer that never calls detection does not inherit them.
 
 ```kotlin

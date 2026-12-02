@@ -10,10 +10,10 @@ import com.sun.jna.platform.win32.WinBase;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.WinReg;
 import com.sun.jna.ptr.IntByReference;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The only file in this SDK that calls the Windows API. It exists solely behind
@@ -36,7 +36,6 @@ final class JnaWindowsApi implements WindowsApi {
   private static final int ERROR_INSUFFICIENT_BUFFER = 122;
   private static final int ERROR_BUFFER_OVERFLOW = 111;
   private static final int ERROR_BAD_LENGTH = 24;
-  private static final int ERROR_NO_DATA = 232;
   private static final int INITIAL_REGISTRY_BYTES = 256;
   private static final int MAX_REGISTRY_BYTES = 64 * 1024;
 
@@ -45,6 +44,7 @@ final class JnaWindowsApi implements WindowsApi {
 
   private static final int INITIAL_IOCTL_BUFFER_BYTES = 4096;
   private static final int MAX_ADAPTER_CHAIN = 4096;
+  private static final int MAX_NAME_BYTES = 512;
   private static final int MAX_RETRIES = 8;
 
   /**
@@ -75,6 +75,18 @@ final class JnaWindowsApi implements WindowsApi {
     }
   }
 
+  /**
+   * Starts JNA's native support and binds every function this class calls, so a failure to do so
+   * (a noexec temporary directory, a missing library) surfaces here, where {@code JnaSupport.load}
+   * can turn it into an {@code io-error} with a hint, and not at the first read.
+   */
+  JnaWindowsApi() {
+    Objects.requireNonNull(Kernel32.INSTANCE, "kernel32");
+    Objects.requireNonNull(Advapi32.INSTANCE, "advapi32");
+    Objects.requireNonNull(Win32Functions.GET_SYSTEM_FIRMWARE_TABLE, "GetSystemFirmwareTable");
+    Objects.requireNonNull(Win32Functions.GET_ADAPTERS_ADDRESSES, "GetAdaptersAddresses");
+  }
+
   @Override
   public byte[] rawSmbiosData() throws NativeFailure {
     // SAFETY: GetSystemFirmwareTable writes at most `size` bytes into the buffer it is given and
@@ -82,7 +94,7 @@ final class JnaWindowsApi implements WindowsApi {
     // native memory owned by this method and released in the finally block.
     int size = firmwareTable(null, 0);
     if (size <= 0) {
-      throw failure(Kernel32.INSTANCE.GetLastError());
+      throw failure(Native.getLastError());
     }
     for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
       if (size > MAX_BUFFER_BYTES) {
@@ -92,7 +104,7 @@ final class JnaWindowsApi implements WindowsApi {
       try {
         int written = firmwareTable(buffer, size);
         if (written <= 0) {
-          throw failure(Kernel32.INSTANCE.GetLastError());
+          throw failure(Native.getLastError());
         }
         if (written <= size) {
           return buffer.getByteArray(0, written);
@@ -122,11 +134,12 @@ final class JnaWindowsApi implements WindowsApi {
           if (ok) {
             return out.getByteArray(0, Math.min(returned.getValue(), size));
           }
-          int error = Kernel32.INSTANCE.GetLastError();
-          if (error != ERROR_MORE_DATA || size >= MAX_BUFFER_BYTES) {
+          int error = Native.getLastError();
+          int next = WindowsRetry.nextIoctlSize(error, size, MAX_BUFFER_BYTES);
+          if (next < 0) {
             throw failure(error);
           }
-          size = Math.min(size * 4, MAX_BUFFER_BYTES);
+          size = next;
         } finally {
           wipe(out);
         }
@@ -142,7 +155,7 @@ final class JnaWindowsApi implements WindowsApi {
     // SAFETY: as in volumeDiskExtents. The 12-byte STORAGE_PROPERTY_QUERY is three zero DWORDs:
     // PropertyId StorageDeviceProperty (0), QueryType PropertyStandardQuery (0), and the one-byte
     // AdditionalParameters padded to a DWORD.
-    WinNT.HANDLE handle = open("\\\\.\\PhysicalDrive" + diskNumber);
+    WinNT.HANDLE handle = open("\\\\.\\PhysicalDrive" + Integer.toUnsignedString(diskNumber));
     try {
       Memory query = new Memory(12);
       query.clear();
@@ -157,12 +170,12 @@ final class JnaWindowsApi implements WindowsApi {
             if (ok) {
               return out.getByteArray(0, Math.min(returned.getValue(), size));
             }
-            int error = Kernel32.INSTANCE.GetLastError();
-            boolean tooSmall = error == ERROR_MORE_DATA || error == ERROR_INSUFFICIENT_BUFFER;
-            if (!tooSmall || size >= MAX_BUFFER_BYTES) {
+            int error = Native.getLastError();
+            int next = WindowsRetry.nextIoctlSize(error, size, MAX_BUFFER_BYTES);
+            if (next < 0) {
               throw failure(error);
             }
-            size = Math.min(size * 4, MAX_BUFFER_BYTES);
+            size = next;
           } finally {
             wipe(out);
           }
@@ -179,9 +192,10 @@ final class JnaWindowsApi implements WindowsApi {
   @Override
   public List<Adapter> adapters() throws NativeFailure {
     // SAFETY: GetAdaptersAddresses fills a native buffer this method owns and reports the size it
-    // needs through `size`. The returned chain lives wholly inside that buffer, so the structures
-    // read from it are valid until the finally block releases it, and the walk is capped so a
-    // corrupt `Next` pointer cannot loop forever.
+    // needs through `size`. The chain it writes lives inside that buffer, but the pointers in it
+    // are data, not guarantees: walkAdapters checks every record and every name against the
+    // buffer's bounds before it dereferences them, and caps the walk, so a bad Next or
+    // AdapterName ends the walk instead of reading outside the allocation.
     IntByReference size = new IntByReference(16 * 1024);
     for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
       if (size.getValue() <= 0 || size.getValue() > MAX_BUFFER_BYTES) {
@@ -191,17 +205,16 @@ final class JnaWindowsApi implements WindowsApi {
       try {
         int result = Win32Functions.GET_ADAPTERS_ADDRESSES.invokeInt(
             new Object[] {AF_UNSPEC, GAA_FLAGS_SKIP_ADDRESS_LISTS, null, buffer, size});
-        if (result == ERROR_BUFFER_OVERFLOW) {
-          continue;
+        switch (WindowsRetry.adapters(result)) {
+          case GROW:
+            continue;
+          case EMPTY:
+            return new ArrayList<>();
+          case DONE:
+            return walkAdapters(buffer, buffer.size(), Native.POINTER_SIZE);
+          default:
+            throw failure(result);
         }
-        if (result == ERROR_NO_DATA) {
-          // No adapter at all: nothing eligible, which is `missing`, not an I/O failure.
-          return new ArrayList<>();
-        }
-        if (result != 0) {
-          throw failure(result);
-        }
-        return walkAdapters(buffer, Native.POINTER_SIZE);
       } finally {
         wipe(buffer);
       }
@@ -218,27 +231,69 @@ final class JnaWindowsApi implements WindowsApi {
    * one architecture. Offsets are fixed distances inside one adapter record that
    * {@code GetAdaptersAddresses} wrote into the buffer.
    *
+   * <p>Nothing in the chain is trusted: a record must lie wholly inside {@code [first, first+size)}
+   * and its own {@code Length} must say it fits, and a name must start inside the buffer and end
+   * with a NUL inside it. The first record or name that fails ends the walk, keeping the adapters
+   * read so far.
+   *
+   * @param first the start of the buffer {@code GetAdaptersAddresses} filled
+   * @param size the size of that buffer in bytes
    * @param pointerSize 4 or 8
    */
-  static List<Adapter> walkAdapters(Pointer first, int pointerSize) {
+  static List<Adapter> walkAdapters(Pointer first, long size, int pointerSize) {
     final int nextOffset = 8;
     final int nameOffset = 8 + pointerSize;
     final int physicalOffset = 8 + 9 * pointerSize;
     final int lengthOffset = physicalOffset + 8;
     final int typeOffset = physicalOffset + 20;
+    final long base = Pointer.nativeValue(first);
+    final long end = base + size;
     List<Adapter> adapters = new ArrayList<>();
     Pointer current = first;
     for (int i = 0; i < MAX_ADAPTER_CHAIN && current != null; i++) {
+      long at = Pointer.nativeValue(current);
+      if (at < base || at > end - (typeOffset + 4)) {
+        break;
+      }
+      long recordLength = current.getInt(0) & 0xffffffffL;
+      if (recordLength < typeOffset + 4 || recordLength > end - at) {
+        break;
+      }
+      String name = boundedName(current.getPointer(nameOffset), base, end);
+      if (name == null) {
+        break;
+      }
       int length = Math.max(0, Math.min(current.getInt(lengthOffset), 8));
-      Pointer namePointer = current.getPointer(nameOffset);
-      String name = namePointer == null ? ""
-          : namePointer.getString(0, StandardCharsets.US_ASCII.name());
       byte[] address = current.getByteArray(physicalOffset, length);
       adapters.add(new Adapter(name, current.getInt(typeOffset), address));
       Arrays.fill(address, (byte) 0);
       current = current.getPointer(nextOffset);
     }
     return adapters;
+  }
+
+  /** A NUL-terminated ASCII name that lies wholly inside {@code [base, end)}, or {@code null}. */
+  private static String boundedName(Pointer name, long base, long end) {
+    if (name == null) {
+      return null;
+    }
+    long at = Pointer.nativeValue(name);
+    if (at < base || at >= end) {
+      return null;
+    }
+    long limit = Math.min(end - at, MAX_NAME_BYTES);
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < limit; i++) {
+      byte b = name.getByte(i);
+      if (b == 0) {
+        return out.toString();
+      }
+      if (b < 0) {
+        return null;
+      }
+      out.append((char) b);
+    }
+    return null;
   }
 
   @Override
@@ -283,7 +338,7 @@ final class JnaWindowsApi implements WindowsApi {
     WinNT.HANDLE handle = Kernel32.INSTANCE.CreateFile(devicePath, 0, FILE_SHARE_READ_WRITE, null,
         WinNT.OPEN_EXISTING, 0, null);
     if (handle == null || WinBase.INVALID_HANDLE_VALUE.equals(handle)) {
-      throw failure(Kernel32.INSTANCE.GetLastError());
+      throw failure(Native.getLastError());
     }
     return handle;
   }

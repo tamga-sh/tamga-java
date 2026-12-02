@@ -100,6 +100,9 @@ tasks.withType<JavaCompile> {
 }
 tasks.withType<Javadoc> {
     options.encoding = "UTF-8"
+    // javadoc stops reporting after 100 warnings by default, which would hide a new one in any
+    // package; raise the cap so every warning is printed.
+    (options as StandardJavadocDocletOptions).addStringOption("Xmaxwarns", "10000")
 }
 
 repositories {

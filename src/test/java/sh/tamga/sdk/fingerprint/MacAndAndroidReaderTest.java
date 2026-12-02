@@ -27,10 +27,14 @@ class MacAndAndroidReaderTest {
     };
   }
 
+  private static MacReader macReader(MacApi api) {
+    return new MacReader(JnaSupport.Loaded.of(api));
+  }
+
   @Test
   void macReadsAndNormalisesTheUuidAndTheSerial() {
-    MacReader reader = new MacReader(
-        mac(" 4C4C4544-0042-3510-8039-B7C04F594D32\n", " C02XYZ123 ", null), "hint");
+    MacReader reader = macReader(
+        mac(" 4C4C4544-0042-3510-8039-B7C04F594D32\n", " C02XYZ123 ", null));
 
     assertThat(reader.read(Source.PLATFORM_UUID).value())
         .isEqualTo("4c4c4544-0042-3510-8039-b7c04f594d32");
@@ -39,17 +43,17 @@ class MacAndAndroidReaderTest {
 
   @Test
   void macRefusesPlaceholderAndReportsMissingProperty() {
-    assertThat(new MacReader(mac("00000000-0000-0000-0000-000000000000", null, null), "h")
+    assertThat(macReader(mac("00000000-0000-0000-0000-000000000000", null, null))
         .read(Source.PLATFORM_UUID).failure().reason()).isEqualTo(Reason.PLACEHOLDER);
-    assertThat(new MacReader(mac(null, null, null), "h").read(Source.SMBIOS_SERIAL).failure()
+    assertThat(macReader(mac(null, null, null)).read(Source.SMBIOS_SERIAL).failure()
         .reason()).isEqualTo(Reason.MISSING);
-    assertThat(new MacReader(mac("not a uuid", null, null), "h").read(Source.PLATFORM_UUID)
+    assertThat(macReader(mac("not a uuid", null, null)).read(Source.PLATFORM_UUID)
         .failure().reason()).isEqualTo(Reason.MISSING);
   }
 
   @Test
   void macMapsNativeFailureAndKeepsTheCode() {
-    SourceFailure failure = new MacReader(mac(null, null, NativeFailure.other(-536870212)), "h")
+    SourceFailure failure = macReader(mac(null, null, NativeFailure.other(-536870212)))
         .read(Source.PLATFORM_UUID).failure();
 
     assertThat(failure.reason()).isEqualTo(Reason.IO_ERROR);
@@ -58,8 +62,8 @@ class MacAndAndroidReaderTest {
 
   @Test
   void macSourcesItDoesNotHaveAreUnavailableAndWithoutJnaTheOthersCarryTheHint() {
-    MacReader withApi = new MacReader(mac("x", "y", null), "hint");
-    MacReader without = new MacReader(null, JnaSupport.HINT);
+    MacReader withApi = macReader(mac("x", "y", null));
+    MacReader without = new MacReader(JnaSupport.Loaded.absent());
 
     assertThat(withApi.read(Source.BOOT_DISK_SERIAL).failure().reason())
         .isEqualTo(Reason.NOT_ON_THIS_PLATFORM);

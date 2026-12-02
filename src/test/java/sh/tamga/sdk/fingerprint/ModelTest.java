@@ -84,6 +84,15 @@ class ModelTest {
   }
 
   @Test
+  void theSystemDriveFromTheEnvironmentIsOnlyUsedWhenItIsLetterAndColon() {
+    assertThat(PlatformReaders.validDrive("D:")).isEqualTo("D:");
+    assertThat(PlatformReaders.validDrive("c:")).isEqualTo("c:");
+    for (String bad : new String[] {null, "", "C", "C:\\", "CC:", "..\\x:", "C: ", "1:"}) {
+      assertThat(PlatformReaders.validDrive(bad)).as(String.valueOf(bad)).isEqualTo("C:");
+    }
+  }
+
+  @Test
   void failuresAndTheEmptyErrorFormatWithoutValues() {
     SourceFailure plain = SourceFailure.of(Source.PERMANENT_MAC, Reason.MISSING);
     SourceFailure hinted = SourceFailure.notOnThisPlatform(Source.BOOT_DISK_SERIAL, "add jna");

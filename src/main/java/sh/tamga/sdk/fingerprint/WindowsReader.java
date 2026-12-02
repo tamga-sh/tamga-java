@@ -12,21 +12,25 @@ import java.util.function.Supplier;
 final class WindowsReader implements PlatformReader {
 
   private final WindowsApi api;
-  private final String missingApiHint;
+  private final JnaSupport.Loaded<? extends WindowsApi> loaded;
   private final String systemDrive;
   private Smbios.Fields smbios;
 
   /**
    * Creates a reader.
    *
-   * @param api the native calls, or {@code null} when JNA is unavailable
-   * @param missingApiHint what to tell the caller when {@code api} is {@code null}
+   * @param loaded the native calls, or why there are none (JNA absent, or unable to start)
    * @param systemDrive the system drive such as {@code C:}
    */
-  WindowsReader(WindowsApi api, String missingApiHint, String systemDrive) {
-    this.api = api;
-    this.missingApiHint = missingApiHint;
+  WindowsReader(JnaSupport.Loaded<? extends WindowsApi> loaded, String systemDrive) {
+    this.loaded = loaded;
+    this.api = loaded.api();
     this.systemDrive = systemDrive;
+  }
+
+  @Override
+  public String unavailableHint() {
+    return loaded.isAbsent() ? loaded.hint() : null;
   }
 
   @Override
@@ -35,8 +39,20 @@ final class WindowsReader implements PlatformReader {
       return ReadResult.ofFailure(source, Reason.NOT_ON_THIS_PLATFORM);
     }
     if (api == null) {
-      return ReadResult.ofFailure(SourceFailure.notOnThisPlatform(source, missingApiHint));
+      return loaded.isAbsent()
+          ? ReadResult.ofFailure(SourceFailure.notOnThisPlatform(source, loaded.hint()))
+          : JnaSupport.initFailure(source);
     }
+    try {
+      return readNative(source);
+    } catch (LinkageError | RuntimeException e) {
+      // JNA's native part can fail at the first call (a noexec temp directory, a missing library),
+      // then again as NoClassDefFoundError. The cause is dropped: a JNA error can embed a path.
+      return JnaSupport.initFailure(source);
+    }
+  }
+
+  private ReadResult readNative(Source source) {
     switch (source) {
       case SMBIOS_SYSTEM_UUID:
         return ReadResult.of(source, smbios().systemUuid());

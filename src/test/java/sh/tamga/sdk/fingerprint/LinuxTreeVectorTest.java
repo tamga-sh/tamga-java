@@ -67,6 +67,15 @@ class LinuxTreeVectorTest {
     Files.write(path, bytes);
   }
 
+  private static boolean isSourceLabel(String label) {
+    try {
+      Source.fromLabel(label);
+      return true;
+    } catch (IllegalArgumentException unknown) {
+      return false;
+    }
+  }
+
   private static boolean windows() {
     return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT)
         .startsWith("windows");
@@ -117,8 +126,15 @@ class LinuxTreeVectorTest {
         }
       }
       if (!expressible) {
-        System.out.println("skipped, not expressible (the pin type is an enum): "
-            + manifest.get("name").asText() + " / " + d.get("name").asText());
+        // The pin type is an enum, so the unknown label is refused where it becomes a Source; the
+        // vector's expectation for it is "invalid-options" before any read.
+        assertThat(d.get("expect").get("error").asText()).isEqualTo("invalid-options");
+        for (JsonNode label : d.get("sources")) {
+          if (!isSourceLabel(label.asText())) {
+            assertThatThrownBy(() -> Source.fromLabel(label.asText()))
+                .isInstanceOf(IllegalArgumentException.class);
+          }
+        }
         continue;
       }
       JsonNode expect = d.get("expect");

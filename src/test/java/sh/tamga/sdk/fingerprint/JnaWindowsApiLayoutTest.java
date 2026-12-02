@@ -5,60 +5,69 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.sun.jna.Memory;
 import com.sun.jna.Native;
+import com.sun.jna.Pointer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
  * The adapter-record walker against a buffer laid out as MSDN documents
- * {@code IP_ADAPTER_ADDRESSES_LH}, for both pointer sizes. It needs JNA but not Windows, so it runs
- * on every leg that has JNA. It pins the walker to the documented layout; that the layout is the
- * one the OS really writes is proved only by a Windows run, which the smoke test asserts.
+ * {@code IP_ADAPTER_ADDRESSES_LH}, for the running pointer size, names inside the buffer as the OS
+ * writes them. It needs JNA but not Windows, so it runs on every leg that has JNA. It pins the
+ * walker to the documented layout and to its bounds checks; that the layout is the one the OS
+ * really writes is proved by a Windows run, which the smoke test asserts.
  */
 class JnaWindowsApiLayoutTest {
 
   private static final int PHYSICAL_ADDRESS_FIELDS = 9;
+  private static final int NAME_SLOT = 32;
 
   private static boolean jnaPresent() {
     return "present".equals(System.getProperty("tamga.test.jna"));
   }
 
-  /** Writes one record at {@code at}; returns the offset of its {@code Next} pointer field. */
-  private static void record(Memory memory, long at, int pointerSize, Memory name, int ifType,
-      byte[] address, Memory next) {
-    long physical = at + 8 + (long) PHYSICAL_ADDRESS_FIELDS * pointerSize;
-    memory.setPointer(at + 8, next);
-    memory.setPointer(at + 8 + pointerSize, name);
-    for (int i = 0; i < address.length; i++) {
-      memory.setByte(physical + i, address[i]);
-    }
-    memory.setInt(physical + 8, address.length);
-    memory.setInt(physical + 20, ifType);
+  private static int recordSize(int pointerSize) {
+    return 8 + PHYSICAL_ADDRESS_FIELDS * pointerSize + 8 + 16;
   }
 
-  private static Memory nulTerminated(String text) {
-    byte[] bytes = (text + "\0").getBytes(StandardCharsets.US_ASCII);
-    Memory memory = new Memory(bytes.length);
-    memory.write(0, bytes, 0, bytes.length);
-    return memory;
+  /**
+   * A buffer of {@code names.length} records followed by one name slot each, chained through Next,
+   * every record carrying its real Length.
+   */
+  private static Memory chain(int pointerSize, String... names) {
+    int recordSize = recordSize(pointerSize);
+    Memory buffer = new Memory((long) names.length * (recordSize + NAME_SLOT));
+    buffer.clear();
+    long namesStart = (long) names.length * recordSize;
+    for (int i = 0; i < names.length; i++) {
+      long at = (long) i * recordSize;
+      byte[] name = (names[i] + "\0").getBytes(StandardCharsets.US_ASCII);
+      buffer.write(namesStart + (long) i * NAME_SLOT, name, 0, name.length);
+      buffer.setInt(at, recordSize);
+      buffer.setPointer(at + 8 + pointerSize, buffer.share(namesStart + (long) i * NAME_SLOT));
+      if (i + 1 < names.length) {
+        buffer.setPointer(at + 8, buffer.share((long) (i + 1) * recordSize));
+      }
+      long physical = at + 8 + (long) PHYSICAL_ADDRESS_FIELDS * pointerSize;
+      for (int b = 0; b < 6; b++) {
+        buffer.setByte(physical + b, (byte) (i == 0 && b == 5 ? 1 : b == 0 ? 2 : 0));
+      }
+      buffer.setInt(physical + 8, 6);
+      buffer.setInt(physical + 20, i == 1 ? 71 : 6);
+    }
+    return buffer;
+  }
+
+  private static List<WindowsApi.Adapter> walk(Memory buffer) {
+    return JnaWindowsApi.walkAdapters(buffer, buffer.size(), Native.POINTER_SIZE);
   }
 
   @Test
   void walksChainOfRecordsAtTheDocumentedOffsets() {
     assumeTrue(jnaPresent());
-    int pointerSize = Native.POINTER_SIZE;
-    int recordSize = 8 + 9 * pointerSize + 8 + 16;
-    Memory buffer = new Memory(2L * recordSize + 16);
-    buffer.clear();
-    Memory first = nulTerminated("{AAAA-1}");
-    Memory second = nulTerminated("{BBBB-2}");
+    Memory buffer = chain(Native.POINTER_SIZE, "{AAAA-1}", "{BBBB-2}");
 
-    record(buffer, 0, pointerSize, first, 6, new byte[] {2, 0, 0, 0, 0, 1}, null);
-    Memory secondRecord = (Memory) buffer.share(recordSize);
-    record(buffer, recordSize, pointerSize, second, 71, new byte[] {2, 0, 0, 0, 0, 2}, null);
-    buffer.setPointer(8, secondRecord);
-
-    List<WindowsApi.Adapter> adapters = JnaWindowsApi.walkAdapters(buffer, pointerSize);
+    List<WindowsApi.Adapter> adapters = walk(buffer);
 
     assertThat(adapters).extracting(WindowsApi.Adapter::adapterName)
         .containsExactly("{AAAA-1}", "{BBBB-2}");
@@ -68,17 +77,78 @@ class JnaWindowsApiLayoutTest {
   }
 
   @Test
-  void anAddressLengthBeyondTheFieldIsClampedNotRead() {
+  void addressLengthBeyondTheFieldIsClampedNotRead() {
     assumeTrue(jnaPresent());
     int pointerSize = Native.POINTER_SIZE;
-    Memory buffer = new Memory(8 + 9L * pointerSize + 8 + 16 + 64);
-    buffer.clear();
-    Memory name = nulTerminated("{X}");
-    record(buffer, 0, pointerSize, name, 6, new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, null);
-    buffer.setInt(8 + 9L * pointerSize + 8, 4096);
+    Memory buffer = chain(pointerSize, "{X}");
+    buffer.setInt(8 + (long) PHYSICAL_ADDRESS_FIELDS * pointerSize + 8, 4096);
 
-    List<WindowsApi.Adapter> adapters = JnaWindowsApi.walkAdapters(buffer, pointerSize);
+    assertThat(walk(buffer).get(0).physicalAddress()).hasSize(8);
+  }
 
-    assertThat(adapters.get(0).physicalAddress()).hasSize(8);
+  @Test
+  void nextPointerOutsideTheBufferEndsTheWalkWithoutReadingIt() {
+    assumeTrue(jnaPresent());
+    Memory buffer = chain(Native.POINTER_SIZE, "{A}", "{B}");
+    Memory elsewhere = new Memory(256);
+    elsewhere.clear();
+    buffer.setPointer(8, elsewhere);
+
+    assertThat(walk(buffer)).hasSize(1);
+  }
+
+  @Test
+  void namePointerOutsideTheBufferEndsTheWalkKeepingEarlierAdapters() {
+    assumeTrue(jnaPresent());
+    int pointerSize = Native.POINTER_SIZE;
+    Memory buffer = chain(pointerSize, "{GOOD}", "{BAD}");
+    Memory outside = new Memory(16);
+    outside.write(0, new byte[] {'o', 0}, 0, 2);
+    buffer.setPointer((long) recordSize(pointerSize) + 8 + pointerSize, outside);
+
+    assertThat(walk(buffer)).extracting(WindowsApi.Adapter::adapterName)
+        .containsExactly("{GOOD}");
+  }
+
+  @Test
+  void nameWithoutTerminatorBeforeTheBufferEndEndsTheWalk() {
+    assumeTrue(jnaPresent());
+    int pointerSize = Native.POINTER_SIZE;
+    Memory buffer = chain(pointerSize, "{A}");
+    long nameAt = recordSize(pointerSize);
+    for (long i = nameAt; i < buffer.size(); i++) {
+      buffer.setByte(i, (byte) 'x');
+    }
+
+    assertThat(walk(buffer)).isEmpty();
+  }
+
+  @Test
+  void recordWhoseLengthDoesNotFitOrIsTooSmallEndsTheWalk() {
+    assumeTrue(jnaPresent());
+    for (int bad : new int[] {0, 4, Integer.MAX_VALUE, -1}) {
+      Memory buffer = chain(Native.POINTER_SIZE, "{A}", "{B}");
+      buffer.setInt(0, bad);
+
+      assertThat(walk(buffer)).as("" + bad).isEmpty();
+    }
+  }
+
+  @Test
+  void bufferTooSmallForOneRecordHasNoAdapters() {
+    assumeTrue(jnaPresent());
+    Memory tiny = new Memory(16);
+    tiny.clear();
+
+    assertThat(JnaWindowsApi.walkAdapters(tiny, tiny.size(), Native.POINTER_SIZE)).isEmpty();
+  }
+
+  @Test
+  void selfPointingNextIsStoppedByTheCapNotFollowedForever() {
+    assumeTrue(jnaPresent());
+    Memory buffer = chain(Native.POINTER_SIZE, "{A}");
+    buffer.setPointer(8, buffer);
+
+    assertThat(walk(buffer)).hasSize(4096);
   }
 }

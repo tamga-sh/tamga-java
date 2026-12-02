@@ -39,7 +39,11 @@ class HardwareFingerprintSmokeTest {
     try {
       first = detector.detect();
     } catch (NoUsableSourceException e) {
-      assertThat(e.failures()).isNotEmpty().allSatisfy(failure -> {
+      if (e.failures().isEmpty()) {
+        // Nothing to try here: the error itself says why.
+        assertThat(e.reason()).contains(Reason.NOT_ON_THIS_PLATFORM);
+      }
+      assertThat(e.failures()).allSatisfy(failure -> {
         assertThat(failure.reason()).isNotNull();
         assertThat(failure.toString()).doesNotContain("\n");
       });
@@ -51,11 +55,22 @@ class HardwareFingerprintSmokeTest {
   }
 
   @Test
-  void everySourceYieldsValueOrOneOfTheFiveReasonsAndNeverThrows() {
+  void everySourceYieldsWellFormedValueOrReasonAndNeverThrows() {
     for (Source source : Source.values()) {
       ReadResult result = read(source);
 
-      assertThat(result.isValue() ^ result.failure() != null).as(source.label()).isTrue();
+      if (result.isValue()) {
+        assertThat(result.failure()).as(source.label()).isNull();
+        assertThat(result.value()).as(source.label()).isNotEmpty()
+            .matches("[\\x20-\\x7e]+").doesNotStartWith(" ").doesNotEndWith(" ");
+      } else {
+        SourceFailure failure = result.failure();
+        assertThat(failure.source()).as(source.label()).isEqualTo(source);
+        assertThat(failure.reason()).as(source.label()).isIn((Object[]) Reason.values());
+        if (failure.reason() != Reason.IO_ERROR) {
+          assertThat(failure.osErrorCode()).as(source.label()).isEmpty();
+        }
+      }
     }
   }
 
@@ -91,24 +106,39 @@ class HardwareFingerprintSmokeTest {
   }
 
   @Test
-  void onWindowsAndMacOsWithoutJnaEveryExistingSourceNamesTheCoordinates() {
+  void onWindowsAndMacOsWithoutJnaNothingIsTriedAndTheErrorNamesTheCoordinates() {
     assumeTrue(jnaAbsent() && (Platform.current() == Platform.WINDOWS
         || Platform.current() == Platform.MACOS));
 
-    for (Source source : Source.values()) {
-      ReadResult result = read(source);
-      if (Platform.current().implementsSource(source)) {
-        assertThat(result.failure().reason()).isEqualTo(Reason.NOT_ON_THIS_PLATFORM);
-        assertThat(result.failure().hint()).hasValueSatisfying(
-            hint -> assertThat(hint).contains("net.java.dev.jna:jna:5.19.1"));
-      }
-    }
     assertThatThrownBy(() -> HardwareFingerprints.detector(ACCOUNT).detect())
-        .isInstanceOf(NoUsableSourceException.class);
+        .isInstanceOfSatisfying(NoUsableSourceException.class, e -> {
+          assertThat(e.failures()).isEmpty();
+          assertThat(e.reason()).contains(Reason.NOT_ON_THIS_PLATFORM);
+          assertThat(e.hint()).hasValueSatisfying(
+              hint -> assertThat(hint).contains("net.java.dev.jna:jna:5.19.1"));
+        });
+    Source pinned = Platform.current() == Platform.WINDOWS ? Source.PERMANENT_MAC
+        : Source.PLATFORM_UUID;
+    assertThatThrownBy(() -> HardwareFingerprints.detector(ACCOUNT).sources(pinned).detect())
+        .isInstanceOfSatisfying(NoUsableSourceException.class, e -> {
+          assertThat(e.failures()).hasSize(1);
+          assertThat(e.failures().get(0).hint()).isPresent();
+        });
   }
 
   @Test
-  void onLinuxNoSourceFailsWithAnIoError() {
+  void onWindowsWithJnaNonexistentDeviceIsMissingNotIoError() {
+    assumeTrue(Platform.current() == Platform.WINDOWS && jnaPresent());
+    WindowsReader reader = new WindowsReader(JnaSupport.windows(), "TamgaNoSuchDevice0");
+
+    ReadResult result = reader.read(Source.BOOT_DISK_SERIAL);
+
+    System.out.println("windows nonexistent device: " + result.failure());
+    assertThat(result.failure().reason()).isEqualTo(Reason.MISSING);
+  }
+
+  @Test
+  void onLinuxNoSourceFailsWithAnythingButIoError() {
     assumeTrue(Platform.current() == Platform.LINUX);
 
     for (Source source : Source.values()) {

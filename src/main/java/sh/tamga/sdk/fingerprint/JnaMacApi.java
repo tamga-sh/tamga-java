@@ -1,7 +1,9 @@
 package sh.tamga.sdk.fingerprint;
 
+import com.sun.jna.platform.mac.CoreFoundation;
 import com.sun.jna.platform.mac.IOKit;
 import com.sun.jna.platform.mac.IOKitUtil;
+import java.util.Objects;
 
 /**
  * The only file in this SDK that calls IOKit. Like {@link JnaWindowsApi} it is reached only
@@ -10,6 +12,16 @@ import com.sun.jna.platform.mac.IOKitUtil;
 final class JnaMacApi implements MacApi {
 
   private static final String EXPERT_DEVICE = "IOPlatformExpertDevice";
+
+  /**
+   * Starts JNA's native support and binds IOKit, so a failure to do so surfaces here, where
+   * {@code JnaSupport.load} turns it into an {@code io-error} with a hint, and not at the first
+   * read.
+   */
+  JnaMacApi() {
+    Objects.requireNonNull(IOKit.INSTANCE, "IOKit");
+    Objects.requireNonNull(CoreFoundation.INSTANCE, "CoreFoundation");
+  }
 
   @Override
   public String platformUuid() throws NativeFailure {

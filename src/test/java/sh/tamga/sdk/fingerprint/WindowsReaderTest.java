@@ -98,7 +98,7 @@ class WindowsReaderTest {
   }
 
   private static WindowsReader reader(FakeApi api) {
-    return new WindowsReader(api, "hint", "C:");
+    return new WindowsReader(JnaSupport.Loaded.of(api), "C:");
   }
 
   @Test
@@ -266,7 +266,7 @@ class WindowsReaderTest {
 
   @Test
   void withoutJnaEveryWindowsSourceIsUnavailableWithTheHint() {
-    WindowsReader reader = new WindowsReader(null, JnaSupport.HINT, "C:");
+    WindowsReader reader = new WindowsReader(JnaSupport.Loaded.absent(), "C:");
 
     for (Source source : Source.values()) {
       if (source == Source.PLATFORM_UUID) {

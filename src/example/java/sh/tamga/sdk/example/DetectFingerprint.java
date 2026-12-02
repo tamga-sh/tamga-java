@@ -70,6 +70,8 @@ public final class DetectFingerprint {
       System.out.println(fingerprint.value() + " " + fingerprint.source().label());
     } catch (NoUsableSourceException e) {
       System.err.println("no usable fingerprint source:");
+      e.reason().ifPresent(reason -> System.err.println("  " + reason.label()
+          + e.hint().map(hint -> " - " + hint).orElse("")));
       for (SourceFailure failure : e.failures()) {
         System.err.println("  " + failure);
       }

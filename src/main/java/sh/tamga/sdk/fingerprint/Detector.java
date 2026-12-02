@@ -1,5 +1,6 @@
 package sh.tamga.sdk.fingerprint;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,12 +65,12 @@ public final class Detector {
   private final String namespace;
   private final List<Source> pinned;
   private final boolean allowOsInstallIds;
-  private final Object androidContext;
+  private final WeakReference<Object> androidContext;
   private final Platform platform;
   private final PlatformReader reader;
 
   private Detector(String namespace, List<Source> pinned, boolean allowOsInstallIds,
-      Object androidContext, Platform platform, PlatformReader reader) {
+      WeakReference<Object> androidContext, Platform platform, PlatformReader reader) {
     this.namespace = namespace;
     this.pinned = pinned;
     this.allowOsInstallIds = allowOsInstallIds;
@@ -132,14 +133,16 @@ public final class Detector {
 
   /**
    * Supplies the Android application {@code Context}, the only way to read
-   * {@code Settings.Secure.ANDROID_ID}. Ignored off Android. Held by reference only for the
-   * duration of {@link #detect()} calls on this detector.
+   * {@code Settings.Secure.ANDROID_ID}. Ignored off Android. Held weakly, so a detector kept in a
+   * field never keeps an {@code Activity} alive; the caller keeps its own reference for as long as
+   * it will call {@link #detect()}.
    *
    * @param context an {@code android.content.Context}
    * @return a new detector
    */
   public Detector androidContext(Object context) {
-    return new Detector(namespace, pinned, allowOsInstallIds, context, platform, reader);
+    return new Detector(namespace, pinned, allowOsInstallIds,
+        context == null ? null : new WeakReference<>(context), platform, reader);
   }
 
   /**
@@ -153,9 +156,17 @@ public final class Detector {
   public HardwareFingerprint detect() {
     Platform actual = platform == null ? Platform.current() : platform;
     PlatformReader actualReader = reader == null
-        ? PlatformReaders.forPlatform(actual, androidContext) : reader;
+        ? PlatformReaders.forPlatform(actual, androidContext == null ? null : androidContext.get())
+        : reader;
+    List<Source> order = order(actual);
+    String unavailable = pinned == null ? actualReader.unavailableHint() : null;
+    if (unavailable != null) {
+      // Nothing can be read here without the missing library, so nothing is tried: an empty list
+      // and the hint, not one hinted failure per source.
+      throw new NoUsableSourceException(new ArrayList<>(), unavailable);
+    }
     List<SourceFailure> failures = new ArrayList<>();
-    for (Source source : order(actual)) {
+    for (Source source : order) {
       ReadResult result = actualReader.read(source);
       if (result.isValue()) {
         return new HardwareFingerprint(hash(source, result.value()), source);

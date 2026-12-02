@@ -64,6 +64,11 @@ final class JnaSupport {
     }
   }
 
+  /** One attempt for a source that exists but whose native support cannot run: {@code io-error}. */
+  static ReadResult initFailure(Source source) {
+    return ReadResult.ofFailure(new SourceFailure(source, Reason.IO_ERROR, null, INIT_HINT));
+  }
+
   static Loaded<WindowsApi> windows() {
     return load(JnaSupport.class.getClassLoader(), PROBE_WINDOWS, WINDOWS_IMPL, WindowsApi.class);
   }

@@ -20,11 +20,17 @@ public final class NoUsableSourceException extends RuntimeException {
 
   private static final long serialVersionUID = 1L;
 
-  private final transient List<SourceFailure> failures;
+  private final ArrayList<SourceFailure> failures;
+  private final String hint;
 
   NoUsableSourceException(List<SourceFailure> failures) {
-    super(describe(failures));
-    this.failures = Collections.unmodifiableList(new ArrayList<>(failures));
+    this(failures, null);
+  }
+
+  NoUsableSourceException(List<SourceFailure> failures, String hint) {
+    super(describe(failures, hint));
+    this.failures = new ArrayList<>(failures);
+    this.hint = hint;
   }
 
   /**
@@ -37,11 +43,23 @@ public final class NoUsableSourceException extends RuntimeException {
 
   /** Returns every source that was tried, in the order it was tried. */
   public List<SourceFailure> failures() {
-    return failures;
+    return Collections.unmodifiableList(failures);
   }
 
-  private static String describe(List<SourceFailure> failures) {
+  /**
+   * Returns what to do about it when nothing was tried because a required library is missing: the
+   * Maven coordinates of JNA on Windows and macOS. Empty otherwise.
+   */
+  public Optional<String> hint() {
+    return Optional.ofNullable(hint);
+  }
+
+  private static String describe(List<SourceFailure> failures, String hint) {
     if (failures.isEmpty()) {
+      if (hint != null) {
+        return "No hardware fingerprint source to try on this platform (not-on-this-platform): "
+            + hint;
+      }
       return "No hardware fingerprint source to try on this platform (not-on-this-platform)."
           + " Nothing was tried; see Detector.allowOsInstallIds for Android, or use a custom"
           + " fingerprint.";

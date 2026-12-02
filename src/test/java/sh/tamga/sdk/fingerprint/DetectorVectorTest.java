@@ -2,7 +2,6 @@ package sh.tamga.sdk.fingerprint;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
@@ -54,6 +53,18 @@ class DetectorVectorTest {
     }
   }
 
+  /** The first label of the pin that is not a source label. */
+  private static String unknownOf(JsonNode c) {
+    for (JsonNode label : c.get("sources")) {
+      try {
+        Source.fromLabel(label.asText());
+      } catch (IllegalArgumentException unknown) {
+        return label.asText();
+      }
+    }
+    throw new IllegalStateException("no unknown label in " + c.get("name").asText());
+  }
+
   static Reason reasonOf(String label) {
     for (Reason reason : Reason.values()) {
       if (reason.label().equals(label)) {
@@ -67,27 +78,39 @@ class DetectorVectorTest {
     return HwVectors.cases("detector.json", "cases");
   }
 
+  /**
+   * Maps the vector's platform to ours. There is no iOS type because a JVM never runs on iOS; its
+   * rules (only {@code os-machine-id}, only with the opt-in) are the Android rules, so those
+   * vectors run against the Android platform.
+   */
   private static Platform platform(String label) {
-    return Platform.valueOf(label.toUpperCase(java.util.Locale.ROOT));
+    return "ios".equals(label) ? Platform.ANDROID
+        : Platform.valueOf(label.toUpperCase(java.util.Locale.ROOT));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("cases")
   void behavesAsTheVectorSays(String name, JsonNode c) {
     String platformLabel = c.get("platform").asText();
-    assumeTrue(!"ios".equals(platformLabel),
-        "skipped, not expressible: a JVM never runs on iOS (same rules as android, which is run)");
     List<Source> pin = null;
+    boolean unknownLabel = false;
     if (!c.get("sources").isNull()) {
       pin = new ArrayList<>();
       for (JsonNode label : c.get("sources")) {
         try {
           pin.add(Source.fromLabel(label.asText()));
         } catch (IllegalArgumentException unknown) {
-          assumeTrue(false, "skipped, not expressible: the pin type is an enum, so an unknown"
-              + " label cannot be built");
+          unknownLabel = true;
         }
       }
+    }
+    if (unknownLabel) {
+      // The pin type is an enum, so an unknown label is refused one step earlier, where the label
+      // is turned into a Source; the vector's expectation is "invalid-options" before any read.
+      assertThat(c.get("expect").get("error").asText()).isEqualTo("invalid-options");
+      assertThatThrownBy(() -> Source.fromLabel(unknownOf(c)))
+          .isInstanceOf(IllegalArgumentException.class);
+      return;
     }
     MockReader reader = new MockReader(platform(platformLabel), c.get("readers"));
     JsonNode expect = c.get("expect");

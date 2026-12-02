@@ -9,11 +9,16 @@ import java.util.Arrays;
 final class MacReader implements PlatformReader {
 
   private final MacApi api;
-  private final String missingApiHint;
+  private final JnaSupport.Loaded<? extends MacApi> loaded;
 
-  MacReader(MacApi api, String missingApiHint) {
-    this.api = api;
-    this.missingApiHint = missingApiHint;
+  MacReader(JnaSupport.Loaded<? extends MacApi> loaded) {
+    this.loaded = loaded;
+    this.api = loaded.api();
+  }
+
+  @Override
+  public String unavailableHint() {
+    return loaded.isAbsent() ? loaded.hint() : null;
   }
 
   @Override
@@ -22,8 +27,19 @@ final class MacReader implements PlatformReader {
       return ReadResult.ofFailure(source, Reason.NOT_ON_THIS_PLATFORM);
     }
     if (api == null) {
-      return ReadResult.ofFailure(SourceFailure.notOnThisPlatform(source, missingApiHint));
+      return loaded.isAbsent()
+          ? ReadResult.ofFailure(SourceFailure.notOnThisPlatform(source, loaded.hint()))
+          : JnaSupport.initFailure(source);
     }
+    try {
+      return readNative(source);
+    } catch (LinkageError | RuntimeException e) {
+      // The cause is dropped: a JNA error can embed a path.
+      return JnaSupport.initFailure(source);
+    }
+  }
+
+  private ReadResult readNative(Source source) {
     try {
       if (source == Source.PLATFORM_UUID) {
         return ReadResult.of(source, text(api.platformUuid(), true));

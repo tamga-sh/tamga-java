@@ -157,7 +157,7 @@ class LinuxReaderTest {
   }
 
   @Test
-  void anUnreadableUdevFileFallsThroughToTheNvmeSerial() throws IOException {
+  void unreadableUdevFileFallsThroughToTheNvmeSerial() throws IOException {
     assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
     file("proc/self/mountinfo", "28 1 259:1 / / rw - ext4 /dev/root rw\n");
     file("sys/devices/pci/nvme/nvme0/nvme0n1/dev", "259:0\n");

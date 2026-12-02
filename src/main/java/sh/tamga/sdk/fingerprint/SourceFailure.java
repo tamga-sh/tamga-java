@@ -11,7 +11,9 @@ import java.util.OptionalInt;
  * error code and the optional hint are the only free-form parts, and both are constants of this
  * SDK or numbers from the operating system.
  */
-public final class SourceFailure {
+public final class SourceFailure implements java.io.Serializable {
+
+  private static final long serialVersionUID = 1L;
 
   private final Source source;
   private final Reason reason;

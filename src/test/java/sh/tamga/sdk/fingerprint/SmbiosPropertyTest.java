@@ -18,6 +18,28 @@ class SmbiosPropertyTest {
   private static final long SEED = 0x7a6d6761L;
   private static final int ITERATIONS = 20_000;
 
+  /** A result is a printable-ASCII value or exactly one reason, never both and never neither. */
+  private static void assertWellFormed(Outcome outcome) {
+    assertThat(outcome).isNotNull();
+    if (outcome.isValue()) {
+      assertThat(outcome.reason()).isNull();
+      assertThat(outcome.value()).isNotEmpty().matches("[\\x20-\\x7e]+");
+    } else {
+      assertThat(outcome.reason()).isNotNull();
+    }
+  }
+
+  private static void assertWellFormed(Smbios.Fields fields) {
+    assertThat(fields).isNotNull();
+    assertWellFormed(fields.systemUuid());
+    assertWellFormed(fields.systemSerial());
+    assertWellFormed(fields.boardSerial());
+    if (fields.systemUuid().isValue()) {
+      assertThat(fields.systemUuid().value())
+          .matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    }
+  }
+
   @Test
   void walkNeverThrowsOnArbitraryBytes() {
     Random random = new Random(SEED);
@@ -25,8 +47,8 @@ class SmbiosPropertyTest {
     for (int i = 0; i < ITERATIONS; i++) {
       byte[] table = new byte[random.nextInt(200)];
       random.nextBytes(table);
-      assertThat(Smbios.walk(random.nextInt(256), random.nextInt(256), table)).isNotNull();
-      assertThat(Smbios.parseRaw(table)).isNotNull();
+      assertWellFormed(Smbios.walk(random.nextInt(256), random.nextInt(256), table));
+      assertWellFormed(Smbios.parseRaw(table));
     }
   }
 
@@ -48,8 +70,8 @@ class SmbiosPropertyTest {
       }
       int cut = mutated.length == 0 ? 0 : random.nextInt(mutated.length + 1);
       byte[] truncated = java.util.Arrays.copyOf(mutated, cut);
-      assertThat(Smbios.walk(2, 6, truncated)).isNotNull();
-      assertThat(Smbios.parseRaw(truncated)).isNotNull();
+      assertWellFormed(Smbios.walk(2, 6, truncated));
+      assertWellFormed(Smbios.parseRaw(truncated));
     }
   }
 
@@ -60,10 +82,15 @@ class SmbiosPropertyTest {
     for (int i = 0; i < ITERATIONS; i++) {
       byte[] buffer = new byte[random.nextInt(120)];
       random.nextBytes(buffer);
-      assertThat(WindowsBuffers.storageSerial(buffer)).isNotNull();
-      assertThat(WindowsBuffers.lowestDisk(buffer)).isNotNull();
+      assertWellFormed(WindowsBuffers.storageSerial(buffer));
+      assertWellFormed(WindowsBuffers.lowestDisk(buffer));
       assertThat(Udev.candidates(buffer)).hasSize(2);
-      assertThat(Normalise.uuidBytes(buffer, 2, 6) == null || buffer.length == 16).isTrue();
+      for (Outcome candidate : Udev.candidates(buffer)) {
+        if (candidate != null) {
+          assertWellFormed(candidate);
+        }
+      }
+      assertThat(Normalise.uuidBytes(buffer, 2, 6) == null).isEqualTo(buffer.length != 16);
     }
   }
 

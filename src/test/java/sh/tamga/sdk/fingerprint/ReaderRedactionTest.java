@@ -110,7 +110,8 @@ class ReaderRedactionTest {
   @Test
   void windowsRefusalsNameReasonsButNoRawValue() {
     Detector detector = Detector.create(NS, Platform.WINDOWS,
-        new WindowsReader(new HostileWindows(), "hint", "C:")).allowOsInstallIds(true);
+        new WindowsReader(JnaSupport.Loaded.of(new HostileWindows()), "C:"))
+        .allowOsInstallIds(true);
 
     assertThatThrownBy(detector::detect).isInstanceOfSatisfying(NoUsableSourceException.class,
         e -> {
@@ -134,7 +135,7 @@ class ReaderRedactionTest {
       }
     };
     Detector detector = Detector.create(NS, Platform.WINDOWS,
-        new WindowsReader(failing, "hint", "C:")).sources(Source.SMBIOS_SYSTEM_UUID,
+        new WindowsReader(JnaSupport.Loaded.of(failing), "C:")).sources(Source.SMBIOS_SYSTEM_UUID,
             Source.OS_MACHINE_ID).allowOsInstallIds(true);
 
     assertThatThrownBy(detector::detect).isInstanceOfSatisfying(NoUsableSourceException.class,
@@ -157,7 +158,8 @@ class ReaderRedactionTest {
         return SERIAL_SECRET + "é";
       }
     };
-    Detector detector = Detector.create(NS, Platform.MACOS, new MacReader(hostile, "hint"));
+    Detector detector = Detector.create(NS, Platform.MACOS,
+        new MacReader(JnaSupport.Loaded.of(hostile)));
 
     assertThatThrownBy(detector::detect).isInstanceOfSatisfying(NoUsableSourceException.class,
         e -> {
@@ -198,7 +200,7 @@ class ReaderRedactionTest {
     };
 
     HardwareFingerprint result = Detector.create(NS, Platform.WINDOWS,
-        new WindowsReader(good, "hint", "C:")).sources(Source.OS_MACHINE_ID)
+        new WindowsReader(JnaSupport.Loaded.of(good), "C:")).sources(Source.OS_MACHINE_ID)
         .allowOsInstallIds(true).detect();
 
     assertThat(result.toString()).doesNotContain("raw-guid").doesNotContain(result.value());
