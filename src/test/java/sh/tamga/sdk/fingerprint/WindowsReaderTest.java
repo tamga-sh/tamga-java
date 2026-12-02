@@ -257,6 +257,20 @@ class WindowsReaderTest {
   }
 
   @Test
+  void registryTextHandlesEmptyTerminatedAndUnterminatedData() {
+    assertThat(WindowsReader.registryText(new byte[0])).isEmpty();
+    assertThat(WindowsReader.registryText(new byte[] {0, 0})).isEmpty();
+    assertThat(WindowsReader.registryText(new byte[] {'a', 0, 0, 0})).containsExactly('a');
+    assertThat(WindowsReader.registryText(new byte[] {'a', 0})).containsExactly('a');
+    assertThat(WindowsReader.registryText(new byte[] {'a', 0, 'b', 0, 0, 0}))
+        .containsExactly('a', 'b');
+    assertThat(WindowsReader.registryText(new byte[] {'a', 0, 0, 0, 'b', 0, 0, 0}))
+        .containsExactly('a', 0, 'b');
+    assertThat(WindowsReader.registryText(new byte[] {'a', 1})).isNull();
+    assertThat(WindowsReader.registryText(new byte[] {'a', 0, 'b'})).isNull();
+  }
+
+  @Test
   void noAdapterAtAllIsMissingNotAnIoError() {
     FakeApi api = new FakeApi();
 

@@ -32,10 +32,6 @@ final class JnaWindowsApi implements WindowsApi {
   private static final int IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
   private static final int IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
   private static final int FILE_SHARE_READ_WRITE = 0x3;
-  private static final int ERROR_MORE_DATA = 234;
-  private static final int ERROR_INSUFFICIENT_BUFFER = 122;
-  private static final int ERROR_BUFFER_OVERFLOW = 111;
-  private static final int ERROR_BAD_LENGTH = 24;
   private static final int INITIAL_REGISTRY_BYTES = 256;
   private static final int MAX_REGISTRY_BYTES = 64 * 1024;
 
@@ -43,6 +39,7 @@ final class JnaWindowsApi implements WindowsApi {
   private static final int MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 
   private static final int INITIAL_IOCTL_BUFFER_BYTES = 4096;
+  private static final int INITIAL_ADAPTER_BUFFER_BYTES = 16 * 1024;
   private static final int MAX_ADAPTER_CHAIN = 4096;
   private static final int MAX_NAME_BYTES = 512;
   private static final int MAX_RETRIES = 8;
@@ -90,31 +87,21 @@ final class JnaWindowsApi implements WindowsApi {
   @Override
   public byte[] rawSmbiosData() throws NativeFailure {
     // SAFETY: GetSystemFirmwareTable writes at most `size` bytes into the buffer it is given and
-    // returns the size it needed, which is checked against the buffer before use. The buffer is
-    // native memory owned by this method and released in the finally block.
-    int size = firmwareTable(null, 0);
-    if (size <= 0) {
-      throw failure(Native.getLastError());
-    }
-    for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      if (size > MAX_BUFFER_BYTES) {
-        throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
-      }
+    // returns the size it needed, which WindowsRetry checks against the buffer before use. The
+    // buffer is native memory owned by this call and wiped and released before it returns.
+    int needed = firmwareTable(null, 0);
+    int initial = WindowsRetry.firmwareInitialSize(needed, Native.getLastError());
+    return WindowsRetry.negotiate(initial, MAX_BUFFER_BYTES, MAX_RETRIES, size -> {
       Memory buffer = new Memory(size);
       try {
         int written = firmwareTable(buffer, size);
-        if (written <= 0) {
-          throw failure(Native.getLastError());
-        }
-        if (written <= size) {
-          return buffer.getByteArray(0, written);
-        }
-        size = written;
+        int error = written <= 0 ? Native.getLastError() : 0;
+        return WindowsRetry.firmware(written, size, error,
+            () -> buffer.getByteArray(0, written));
       } finally {
         wipe(buffer);
       }
-    }
-    throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
+    });
   }
 
   @Override
@@ -124,27 +111,7 @@ final class JnaWindowsApi implements WindowsApi {
     // native buffer this method owns.
     WinNT.HANDLE handle = open(volumePath);
     try {
-      int size = INITIAL_IOCTL_BUFFER_BYTES;
-      for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-        Memory out = new Memory(size);
-        try {
-          IntByReference returned = new IntByReference();
-          boolean ok = Kernel32.INSTANCE.DeviceIoControl(handle,
-              IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, null, 0, out, size, returned, null);
-          if (ok) {
-            return out.getByteArray(0, Math.min(returned.getValue(), size));
-          }
-          int error = Native.getLastError();
-          int next = WindowsRetry.nextIoctlSize(error, size, MAX_BUFFER_BYTES);
-          if (next < 0) {
-            throw failure(error);
-          }
-          size = next;
-        } finally {
-          wipe(out);
-        }
-      }
-      throw NativeFailure.windows(ERROR_MORE_DATA);
+      return deviceIoControl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, null, 0);
     } finally {
       Kernel32.INSTANCE.CloseHandle(handle);
     }
@@ -159,34 +126,32 @@ final class JnaWindowsApi implements WindowsApi {
     try {
       Memory query = new Memory(12);
       query.clear();
-      int size = INITIAL_IOCTL_BUFFER_BYTES;
       try {
-        for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-          Memory out = new Memory(size);
-          try {
-            IntByReference returned = new IntByReference();
-            boolean ok = Kernel32.INSTANCE.DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY,
-                query, 12, out, size, returned, null);
-            if (ok) {
-              return out.getByteArray(0, Math.min(returned.getValue(), size));
-            }
-            int error = Native.getLastError();
-            int next = WindowsRetry.nextIoctlSize(error, size, MAX_BUFFER_BYTES);
-            if (next < 0) {
-              throw failure(error);
-            }
-            size = next;
-          } finally {
-            wipe(out);
-          }
-        }
-        throw NativeFailure.windows(ERROR_MORE_DATA);
+        return deviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, query, 12);
       } finally {
         wipe(query);
       }
     } finally {
       Kernel32.INSTANCE.CloseHandle(handle);
     }
+  }
+
+  private static byte[] deviceIoControl(WinNT.HANDLE handle, int code, Memory input,
+      int inputLength) throws NativeFailure {
+    return WindowsRetry.negotiate(INITIAL_IOCTL_BUFFER_BYTES, MAX_BUFFER_BYTES, MAX_RETRIES,
+        size -> {
+          Memory out = new Memory(size);
+          try {
+            IntByReference returned = new IntByReference();
+            boolean ok = Kernel32.INSTANCE.DeviceIoControl(handle, code, input, inputLength, out,
+                size, returned, null);
+            int error = ok ? 0 : Native.getLastError();
+            return WindowsRetry.ioctl(ok, error,
+                () -> out.getByteArray(0, Math.min(returned.getValue(), size)));
+          } finally {
+            wipe(out);
+          }
+        });
   }
 
   @Override
@@ -196,30 +161,20 @@ final class JnaWindowsApi implements WindowsApi {
     // are data, not guarantees: walkAdapters checks every record and every name against the
     // buffer's bounds before it dereferences them, and caps the walk, so a bad Next or
     // AdapterName ends the walk instead of reading outside the allocation.
-    IntByReference size = new IntByReference(16 * 1024);
-    for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      if (size.getValue() <= 0 || size.getValue() > MAX_BUFFER_BYTES) {
-        throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
-      }
-      Memory buffer = new Memory(size.getValue());
-      try {
-        int result = Win32Functions.GET_ADAPTERS_ADDRESSES.invokeInt(
-            new Object[] {AF_UNSPEC, GAA_FLAGS_SKIP_ADDRESS_LISTS, null, buffer, size});
-        switch (WindowsRetry.adapters(result)) {
-          case GROW:
-            continue;
-          case EMPTY:
-            return new ArrayList<>();
-          case DONE:
-            return walkAdapters(buffer, buffer.size(), Native.POINTER_SIZE);
-          default:
-            throw failure(result);
-        }
-      } finally {
-        wipe(buffer);
-      }
-    }
-    throw NativeFailure.windows(ERROR_BUFFER_OVERFLOW);
+    return WindowsRetry.negotiate(INITIAL_ADAPTER_BUFFER_BYTES, MAX_BUFFER_BYTES, MAX_RETRIES,
+        size -> {
+          Memory buffer = new Memory(size);
+          try {
+            IntByReference reported = new IntByReference(size);
+            int result = Win32Functions.GET_ADAPTERS_ADDRESSES.invokeInt(
+                new Object[] {AF_UNSPEC, GAA_FLAGS_SKIP_ADDRESS_LISTS, null, buffer, reported});
+            return WindowsRetry.adapterQuery(result, reported.getValue(),
+                () -> walkAdapters(buffer, buffer.size(), Native.POINTER_SIZE),
+                ArrayList::new);
+          } finally {
+            wipe(buffer);
+          }
+        });
   }
 
   /**
@@ -306,30 +261,23 @@ final class JnaWindowsApi implements WindowsApi {
     int opened = Advapi32.INSTANCE.RegOpenKeyEx(WinReg.HKEY_LOCAL_MACHINE,
         "SOFTWARE\\Microsoft\\Cryptography", 0, WinNT.KEY_READ | WinNT.KEY_WOW64_64KEY, key);
     if (opened != 0) {
-      throw failure(opened);
+      throw WindowsRetry.failure(opened);
     }
     try {
-      int size = INITIAL_REGISTRY_BYTES;
-      for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-        byte[] data = new byte[size];
-        IntByReference type = new IntByReference();
-        IntByReference length = new IntByReference(size);
-        int result = Advapi32.INSTANCE.RegQueryValueEx(key.getValue(), "MachineGuid", 0, type,
-            data, length);
-        try {
-          if (result == 0) {
-            return type.getValue() == WinNT.REG_SZ
-                ? Arrays.copyOf(data, Math.min(length.getValue(), size)) : null;
-          }
-          if (result != ERROR_MORE_DATA || length.getValue() > MAX_REGISTRY_BYTES) {
-            throw failure(result);
-          }
-          size = Math.max(length.getValue(), size * 2);
-        } finally {
-          Arrays.fill(data, (byte) 0);
-        }
-      }
-      throw NativeFailure.windows(ERROR_MORE_DATA);
+      return WindowsRetry.negotiate(INITIAL_REGISTRY_BYTES, MAX_REGISTRY_BYTES, MAX_RETRIES,
+          size -> {
+            byte[] data = new byte[size];
+            try {
+              IntByReference type = new IntByReference();
+              IntByReference length = new IntByReference(size);
+              int result = Advapi32.INSTANCE.RegQueryValueEx(key.getValue(), "MachineGuid", 0,
+                  type, data, length);
+              return WindowsRetry.registry(result, type.getValue() == WinNT.REG_SZ,
+                  length.getValue(), () -> Arrays.copyOf(data, Math.min(length.getValue(), size)));
+            } finally {
+              Arrays.fill(data, (byte) 0);
+            }
+          });
     } finally {
       Advapi32.INSTANCE.RegCloseKey(key.getValue());
     }
@@ -339,17 +287,13 @@ final class JnaWindowsApi implements WindowsApi {
     WinNT.HANDLE handle = Kernel32.INSTANCE.CreateFile(devicePath, 0, FILE_SHARE_READ_WRITE, null,
         WinNT.OPEN_EXISTING, 0, null);
     if (handle == null || WinBase.INVALID_HANDLE_VALUE.equals(handle)) {
-      throw failure(Native.getLastError());
+      throw WindowsRetry.failure(Native.getLastError());
     }
     return handle;
   }
 
   private static int firmwareTable(Memory buffer, int size) {
     return Win32Functions.GET_SYSTEM_FIRMWARE_TABLE.invokeInt(new Object[] {RSMB, 0, buffer, size});
-  }
-
-  private static NativeFailure failure(int code) {
-    return NativeFailure.windows(code == 0 ? ERROR_BAD_LENGTH : code);
   }
 
   private static void wipe(Memory memory) {

@@ -112,25 +112,25 @@ class HardwareFingerprintSmokeTest {
           + serialOffset + ", BusType=" + busType);
 
       ReadResult result = read(Source.BOOT_DISK_SERIAL);
+      DescriptorOracle.Verdict expected = DescriptorOracle.classify(descriptor);
+      System.out.println("windows boot-disk-serial: expected " + expected.kind()
+          + (expected.condition() == null ? "" : " (" + expected.condition() + ")") + ", got "
+          + (result.isValue() ? "value" : result.failure().toString()));
 
-      if (result.isValue()) {
-        System.out.println("windows boot-disk-serial: value");
-        byte[] raw = serialBytes(descriptor, serialOffset);
-        try {
-          String serial = Normalise.serial(raw);
-          assertThat(serial).as("the descriptor holds the serial the reader used").isNotNull();
-          String expected = Detector.create(ACCOUNT, Platform.WINDOWS, source -> null)
-              .hash(Source.BOOT_DISK_SERIAL, serial);
-          HardwareFingerprint detected = HardwareFingerprints.detector(ACCOUNT)
-              .sources(Source.BOOT_DISK_SERIAL).detect();
-          assertThat(detected.value()).isEqualTo(expected);
-        } finally {
-          java.util.Arrays.fill(raw, (byte) 0);
-        }
-      } else {
-        System.out.println("windows boot-disk-serial: " + result.failure());
-        assertThat(result.failure().reason()).isEqualTo(Reason.MISSING);
-        assertThat(serialOffset).as("the descriptor itself says there is no serial").isLessThan(36);
+      switch (expected.kind()) {
+        case VALUE:
+          assertThat(result.isValue()).as("the descriptor holds a usable serial").isTrue();
+          String expectedFingerprint = Detector.create(ACCOUNT, Platform.WINDOWS, source -> null)
+              .hash(Source.BOOT_DISK_SERIAL, expected.serial());
+          assertThat(HardwareFingerprints.detector(ACCOUNT).sources(Source.BOOT_DISK_SERIAL)
+              .detect().value()).isEqualTo(expectedFingerprint);
+          break;
+        case PLACEHOLDER:
+          assertThat(result.failure().reason()).isEqualTo(Reason.PLACEHOLDER);
+          break;
+        default:
+          assertThat(result.failure().reason()).isEqualTo(Reason.MISSING);
+          break;
       }
     } finally {
       java.util.Arrays.fill(extents, (byte) 0);
@@ -141,16 +141,6 @@ class HardwareFingerprintSmokeTest {
   private static long u32(byte[] b, int at) {
     return (b[at] & 0xffL) | (b[at + 1] & 0xffL) << 8 | (b[at + 2] & 0xffL) << 16
         | (b[at + 3] & 0xffL) << 24;
-  }
-
-  /** The NUL-terminated bytes at {@code offset}, as a caller who parsed the descriptor itself. */
-  private static byte[] serialBytes(byte[] descriptor, long offset) {
-    int start = (int) offset;
-    int end = start;
-    while (end < descriptor.length && descriptor[end] != 0) {
-      end++;
-    }
-    return java.util.Arrays.copyOfRange(descriptor, start, end);
   }
 
   @Test

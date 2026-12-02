@@ -93,6 +93,17 @@ class ModelTest {
   }
 
   @Test
+  void equalityNeedsTheSameValueAndTheSameSource() {
+    HardwareFingerprint base = new HardwareFingerprint("a".repeat(64), Source.BOOT_DISK_SERIAL);
+
+    assertThat(base).isEqualTo(base);
+    assertThat(base).isEqualTo(new HardwareFingerprint("a".repeat(64), Source.BOOT_DISK_SERIAL));
+    assertThat(base).isNotEqualTo(new HardwareFingerprint("a".repeat(64), Source.PERMANENT_MAC));
+    assertThat(base).isNotEqualTo(new HardwareFingerprint("b".repeat(64), Source.BOOT_DISK_SERIAL));
+    assertThat(base).isNotEqualTo("not a fingerprint");
+  }
+
+  @Test
   void failuresAndTheEmptyErrorFormatWithoutValues() {
     SourceFailure plain = SourceFailure.of(Source.PERMANENT_MAC, Reason.MISSING);
     SourceFailure hinted = SourceFailure.notOnThisPlatform(Source.BOOT_DISK_SERIAL, "add jna");

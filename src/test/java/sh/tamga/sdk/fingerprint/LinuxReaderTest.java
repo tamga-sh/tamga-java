@@ -172,6 +172,129 @@ class LinuxReaderTest {
         .isEqualTo("NVME-SERIAL-9");
   }
 
+  private void nic(String name, String assignType, String address, String subsystemTarget)
+      throws IOException {
+    Path device = root.resolve("sys/devices/" + name);
+    Files.createDirectories(device);
+    Path iface = root.resolve("sys/class/net/" + name);
+    Files.createDirectories(iface);
+    if (assignType != null) {
+      file("sys/class/net/" + name + "/addr_assign_type", assignType);
+    }
+    if (address != null) {
+      file("sys/class/net/" + name + "/address", address);
+    }
+    if (subsystemTarget != null) {
+      Files.createSymbolicLink(device.resolve("subsystem"),
+          java.nio.file.Paths.get(subsystemTarget));
+      Files.createSymbolicLink(iface.resolve("device"),
+          java.nio.file.Paths.get("../../../devices/" + name));
+    }
+  }
+
+  @Test
+  void interfacesThatFailAnyEligibilityTestAreSkippedAndTheNextOneIsUsed() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks");
+    nic("a-assign-two-chars", "00\n", "02:00:00:00:00:01\n", "../../bus/pci");
+    nic("b-assign-nonzero", "3\n", "02:00:00:00:00:02\n", "../../bus/pci");
+    nic("c-no-assign", null, "02:00:00:00:00:03\n", "../../bus/pci");
+    nic("d-no-device", "0\n", "02:00:00:00:00:04\n", null);
+    nic("e-usb", "0\n", "02:00:00:00:00:05\n", "../../bus/usb");
+    nic("f-no-address", "0\n", null, "../../bus/pci");
+    nic("g-bad-address", "0\n", "not a mac\n", "../../bus/pci");
+    nic("h-zero-address", "0\n", "00:00:00:00:00:00\n", "../../bus/pci");
+    nic("i-broadcast", "0\n", "FF:FF:FF:FF:FF:FF\n", "../../bus/pci");
+    nic("lo", "0\n", "02:00:00:00:00:09\n", "../../bus/pci");
+    nic("z-good", "0\n", "02:00:00:00:00:AA\n", "../../bus/pci");
+
+    assertThat(new LinuxReader(root).read(Source.PERMANENT_MAC).value())
+        .isEqualTo("02:00:00:00:00:aa");
+  }
+
+  @Test
+  void interfaceWhoseFilesAreUnreadableIsSkipped() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks");
+    nic("a-eth", "0\n", "02:00:00:00:00:01\n", "../../bus/pci");
+    nic("b-eth", "0\n", "02:00:00:00:00:02\n", "../../bus/pci");
+    Path assign = root.resolve("sys/class/net/a-eth/addr_assign_type");
+    assumeTrue(canTestPermissions(assign), "needs POSIX permissions and a non-root user");
+
+    assertThat(new LinuxReader(root).read(Source.PERMANENT_MAC).value())
+        .isEqualTo("02:00:00:00:00:02");
+
+    Files.setPosixFilePermissions(assign, PosixFilePermissions.fromString("rw-------"));
+    Path address = root.resolve("sys/class/net/a-eth/address");
+    Files.setPosixFilePermissions(address, PosixFilePermissions.fromString("---------"));
+
+    assertThat(new LinuxReader(root).read(Source.PERMANENT_MAC).value())
+        .isEqualTo("02:00:00:00:00:02");
+  }
+
+  @Test
+  void fileBelowRegularFileIsAnIoErrorNotMissing() throws IOException {
+    file("etc", "this is a file where a directory should be");
+
+    ReadResult result = new LinuxReader(root).read(Source.OS_MACHINE_ID);
+
+    assertThat(result.failure().reason()).isEqualTo(Reason.IO_ERROR);
+  }
+
+  private void blockDevice(String relativeDevice, String devNumber, String link)
+      throws IOException {
+    file(relativeDevice + "/dev", devNumber + "\n");
+    Files.createDirectories(root.resolve("sys/dev/block"));
+    Files.createSymbolicLink(root.resolve("sys/dev/block/" + link),
+        java.nio.file.Paths.get("../../" + relativeDevice.substring("sys/".length())));
+  }
+
+  @Test
+  void deviceMapperWithoutSlavesOrWithAnUnresolvableSlaveIsNotSerial() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    file("proc/self/mountinfo", "28 1 253:0 / / rw - ext4 /dev/mapper/root rw\n");
+    blockDevice("sys/devices/virtual/block/dm-0", "253:0", "253:0");
+    Files.createDirectories(root.resolve("sys/devices/virtual/block/dm-0/dm"));
+
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .as("no slaves directory").isEqualTo(Reason.MISSING);
+
+    Files.createDirectories(root.resolve("sys/devices/virtual/block/dm-0/slaves"));
+    Files.createSymbolicLink(root.resolve("sys/devices/virtual/block/dm-0/slaves/sda"),
+        java.nio.file.Paths.get("../../../../pci/block/gone"));
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .as("dangling slave").isEqualTo(Reason.MISSING);
+  }
+
+  @Test
+  void slaveLinkThatLoopsIsAnIoError() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    file("proc/self/mountinfo", "28 1 253:0 / / rw - ext4 /dev/mapper/root rw\n");
+    blockDevice("sys/devices/virtual/block/dm-0", "253:0", "253:0");
+    Files.createDirectories(root.resolve("sys/devices/virtual/block/dm-0/dm"));
+    Files.createDirectories(root.resolve("sys/devices/virtual/block/dm-0/slaves"));
+    Files.createSymbolicLink(root.resolve("sys/devices/virtual/block/dm-0/slaves/loop"),
+        java.nio.file.Paths.get("loop"));
+
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .isEqualTo(Reason.IO_ERROR);
+  }
+
+  @Test
+  void unreadableDevFileIsPermissionDeniedAndMissingOneIsMissing() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    file("proc/self/mountinfo", "28 1 8:0 / / rw - ext4 /dev/sda rw\n");
+    blockDevice("sys/devices/pci/block/sda", "8:0", "8:0");
+    Path dev = root.resolve("sys/devices/pci/block/sda/dev");
+    assumeTrue(canTestPermissions(dev), "needs POSIX permissions and a non-root user");
+
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .isEqualTo(Reason.PERMISSION_DENIED);
+
+    Files.setPosixFilePermissions(dev, PosixFilePermissions.fromString("rw-------"));
+    Files.delete(dev);
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .isEqualTo(Reason.MISSING);
+  }
+
   @Test
   void sourceLinuxDoesNotHaveIsUnavailable() {
     assertThat(new LinuxReader(root).read(Source.PLATFORM_UUID).failure().reason())

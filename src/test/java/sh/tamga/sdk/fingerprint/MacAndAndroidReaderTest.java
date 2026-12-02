@@ -136,6 +136,75 @@ class MacAndAndroidReaderTest {
     assertThat(detector.androidContext(null).androidContextForTest()).isNull();
   }
 
+  /** A context whose application context is not available. */
+  public static class FakeContextWithoutApplication {
+    public Object getApplicationContext() {
+      return null;
+    }
+  }
+
+  /** A context whose application-context lookup throws. */
+  public static class FakeContextThatThrows {
+    public Object getApplicationContext() {
+      throw new IllegalStateException("not attached");
+    }
+  }
+
+  /** A {@code Settings.Secure} whose id has a non-ASCII character. */
+  public static class FakeSecureWithNonAscii {
+    public static String getString(FakeResolver resolver, String name) {
+      return "abc" + (char) 0xe9;
+    }
+  }
+
+  @Test
+  void contextWithoutApplicationContextOrWithFailingOneIsKeptAsGiven() {
+    FakeContextWithoutApplication context = new FakeContextWithoutApplication();
+    String name = FakeContextWithoutApplication.class.getName();
+
+    assertThat(AndroidReader.applicationContext(context, name)).isSameAs(context);
+    assertThat(AndroidReader.applicationContext("not a context", name))
+        .isEqualTo("not a context");
+  }
+
+  @Test
+  void applicationContextLookupFailuresFallBackToTheGivenContext() {
+    FakeContextThatThrows throwing = new FakeContextThatThrows();
+    String name = FakeContextThatThrows.class.getName();
+
+    // The method itself throws: a reflective InvocationTargetException.
+    assertThat(AndroidReader.applicationContext(throwing, name)).isSameAs(throwing);
+    // The object is not an instance of the class: a RuntimeException from Method.invoke.
+    assertThat(AndroidReader.applicationContext(new Object(), name)).isNotNull();
+    // The class does not exist: a ClassNotFoundException.
+    assertThat(AndroidReader.applicationContext(throwing, "no.such.Context")).isSameAs(throwing);
+    // The class has no such method: a NoSuchMethodException.
+    assertThat(AndroidReader.applicationContext(throwing, Object.class.getName()))
+        .isSameAs(throwing);
+  }
+
+  @Test
+  void androidNonAsciiIdIsMissing() {
+    assertThat(android(new FakeContext(), FakeSecureWithNonAscii.class).read(Source.OS_MACHINE_ID)
+        .failure().reason()).isEqualTo(Reason.MISSING);
+  }
+
+  @Test
+  void macReaderBeforeJnaStartedAndOnPlatformsItDoesNotHave() {
+    MacReader failed = new MacReader(JnaSupport.Loaded.failed());
+    MacReader absent = new MacReader(JnaSupport.Loaded.absent());
+    MacReader present = macReader(mac("x", "y", null));
+
+    assertThat(failed.unavailableHint()).isNull();
+    assertThat(absent.unavailableHint()).isEqualTo(JnaSupport.HINT);
+    assertThat(present.unavailableHint()).isNull();
+    SourceFailure init = failed.read(Source.PLATFORM_UUID).failure();
+    assertThat(init.reason()).isEqualTo(Reason.IO_ERROR);
+    assertThat(init.hint()).hasValue(JnaSupport.INIT_HINT);
+    assertThat(failed.read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .isEqualTo(Reason.NOT_ON_THIS_PLATFORM);
+  }
+
   @Test
   void androidReadsAndLowercasesTheAndroidId() {
     assertThat(android(new FakeContext(), FakeSecure.class).read(Source.OS_MACHINE_ID).value())
