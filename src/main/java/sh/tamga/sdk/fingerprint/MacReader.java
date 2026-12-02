@@ -1,6 +1,5 @@
 package sh.tamga.sdk.fingerprint;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -39,7 +38,10 @@ final class MacReader implements PlatformReader {
     if (value == null) {
       return Outcome.ofReason(Reason.MISSING);
     }
-    byte[] raw = value.getBytes(StandardCharsets.UTF_8);
+    byte[] raw = Normalise.asciiBytes(value);
+    if (raw == null) {
+      return Outcome.ofReason(Reason.MISSING);
+    }
     try {
       return Outcome.gated(uuid ? Normalise.uuidText(raw) : Normalise.serial(raw));
     } finally {

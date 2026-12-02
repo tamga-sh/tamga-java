@@ -63,6 +63,30 @@ class LinuxReaderTest {
   }
 
   @Test
+  void hugeMountinfoIsReadWholeSoTheRootLineAfterThousandsOfMountsIsStillFound()
+      throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    StringBuilder mountinfo = new StringBuilder();
+    for (int i = 0; i < 4000; i++) {
+      mountinfo.append(i + 100).append(" 28 0:").append(i + 100)
+          .append(" / /mnt/overlay-with-a-long-path-").append(i)
+          .append(" rw,relatime shared:1 - tmpfs tmpfs rw\n");
+    }
+    mountinfo.append("28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n");
+    assertThat(mountinfo.length()).isGreaterThan(100 * 1024);
+    file("proc/self/mountinfo", mountinfo.toString());
+    file("sys/devices/pci/block/sda/dev", "8:0\n");
+    file("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=BIG-MOUNTINFO-SERIAL\n");
+    Files.createDirectories(root.resolve("sys/dev/block"));
+    Files.createSymbolicLink(root.resolve("sys/dev/block/8:1"),
+        java.nio.file.Paths.get("../../devices/pci/block/sda"));
+
+    ReadResult result = new LinuxReader(root).read(Source.BOOT_DISK_SERIAL);
+
+    assertThat(result.value()).isEqualTo("BIG-MOUNTINFO-SERIAL");
+  }
+
+  @Test
   void sourceLinuxDoesNotHaveIsUnavailable() {
     assertThat(new LinuxReader(root).read(Source.PLATFORM_UUID).failure().reason())
         .isEqualTo(Reason.NOT_ON_THIS_PLATFORM);

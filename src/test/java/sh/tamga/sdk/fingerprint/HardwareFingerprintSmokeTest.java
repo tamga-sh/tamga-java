@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.util.EnumSet;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -62,34 +60,32 @@ class HardwareFingerprintSmokeTest {
   }
 
   @Test
-  void onWindowsWithJnaTheNativeReadersWork() {
+  void onWindowsWithJnaEverySourceReadsValue() {
     assumeTrue(Platform.current() == Platform.WINDOWS && jnaPresent());
 
-    Set<Reason> notExpected = EnumSet.of(Reason.IO_ERROR, Reason.PERMISSION_DENIED,
-        Reason.NOT_ON_THIS_PLATFORM);
+    // windows-latest (a Hyper-V virtual machine) returned a value for each of these five sources in
+    // CI run 46926104827; each is asserted because it was observed, not assumed.
     for (Source source : new Source[] {Source.SMBIOS_SYSTEM_UUID, Source.SMBIOS_SERIAL,
         Source.BOOT_DISK_SERIAL, Source.PERMANENT_MAC, Source.OS_MACHINE_ID}) {
       ReadResult result = read(source);
       System.out.println("windows " + source.label() + ": "
           + (result.isValue() ? "value" : result.failure().toString()));
-      if (!result.isValue()) {
-        assertThat(result.failure().reason()).as(source.label()).isNotIn(notExpected);
-      }
+      assertThat(result.isValue()).as(source.label()).isTrue();
     }
-    assertThat(read(Source.OS_MACHINE_ID).isValue()).isTrue();
-    assertThat(read(Source.SMBIOS_SYSTEM_UUID).isValue()).isTrue();
+    assertThat(HardwareFingerprints.detector(ACCOUNT).detect().source())
+        .isEqualTo(Source.SMBIOS_SYSTEM_UUID);
   }
 
   @Test
-  void onMacOsWithJnaThePlatformUuidIsReadable() {
+  void onMacOsWithJnaThePlatformUuidAndTheSerialAreReadable() {
     assumeTrue(Platform.current() == Platform.MACOS && jnaPresent());
 
-    ReadResult uuid = read(Source.PLATFORM_UUID);
-    ReadResult serial = read(Source.SMBIOS_SERIAL);
-
-    System.out.println("macos smbios-serial: "
-        + (serial.isValue() ? "value" : serial.failure().toString()));
-    assertThat(uuid.isValue()).isTrue();
+    for (Source source : new Source[] {Source.PLATFORM_UUID, Source.SMBIOS_SERIAL}) {
+      ReadResult result = read(source);
+      System.out.println("macos " + source.label() + ": "
+          + (result.isValue() ? "value" : result.failure().toString()));
+      assertThat(result.isValue()).as(source.label()).isTrue();
+    }
     assertThat(HardwareFingerprints.detector(ACCOUNT).detect().source())
         .isEqualTo(Source.PLATFORM_UUID);
   }

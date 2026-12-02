@@ -64,8 +64,11 @@ interface WindowsApi {
   List<Adapter> adapters() throws NativeFailure;
 
   /**
-   * Returns {@code HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid}, read through the 64-bit
-   * registry view so a 32-bit JVM reads the same value, or {@code null} when it is absent.
+   * Returns the raw data of {@code HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid}, read
+   * through the 64-bit registry view so a 32-bit JVM reads the same value: the bytes of a
+   * {@code REG_SZ} value (UTF-16LE, normally with its terminator), untouched, so an embedded NUL or
+   * invalid text can be seen rather than truncated away. {@code null} when it is absent or is not a
+   * {@code REG_SZ}.
    */
-  String machineGuid() throws NativeFailure;
+  byte[] machineGuid() throws NativeFailure;
 }

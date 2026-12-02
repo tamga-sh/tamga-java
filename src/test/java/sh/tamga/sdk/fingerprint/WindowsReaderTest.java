@@ -38,7 +38,7 @@ class WindowsReaderTest {
     NativeFailure volumeFailure;
     List<Adapter> adapters = Collections.emptyList();
     NativeFailure adapterFailure;
-    String guid;
+    byte[] guid;
     String volumePath;
     Integer diskAsked;
 
@@ -75,8 +75,8 @@ class WindowsReaderTest {
     }
 
     @Override
-    public String machineGuid() {
-      return guid;
+    public byte[] machineGuid() {
+      return guid == null ? null : guid.clone();
     }
   }
 
@@ -200,19 +200,54 @@ class WindowsReaderTest {
     assertThat(reader(api).read(Source.PERMANENT_MAC).failure().osErrorCode()).hasValue(87);
   }
 
+  private static byte[] registryData(String text, boolean terminated) {
+    byte[] bytes = (terminated ? text + "\0" : text)
+        .getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
+    return bytes;
+  }
+
   @Test
   void theMachineGuidIsLowercasedAndPlaceholderIsRefused() {
     FakeApi api = new FakeApi();
-    api.guid = "  ABCDEF12-3456-7890-ABCD-EF1234567890 ";
+    api.guid = registryData("  ABCDEF12-3456-7890-ABCD-EF1234567890 ", true);
     assertThat(reader(api).read(Source.OS_MACHINE_ID).value())
         .isEqualTo("abcdef12-3456-7890-abcd-ef1234567890");
 
-    api.guid = "00000000-0000-0000-0000-000000000000";
+    api.guid = registryData("00000000-0000-0000-0000-000000000000", true);
     assertThat(reader(api).read(Source.OS_MACHINE_ID).failure().reason())
         .isEqualTo(Reason.PLACEHOLDER);
 
     api.guid = null;
     assertThat(reader(api).read(Source.OS_MACHINE_ID).failure().reason())
+        .isEqualTo(Reason.MISSING);
+    api.guid = registryData("abcdef12-3456-7890-abcd-ef1234567890", false);
+    assertThat(reader(api).read(Source.OS_MACHINE_ID).value())
+        .isEqualTo("abcdef12-3456-7890-abcd-ef1234567890");
+  }
+
+  @Test
+  void machineGuidWithNulInvalidTextOrOddLengthIsMissingNeverTruncated() {
+    FakeApi api = new FakeApi();
+    byte[][] bad = {
+        registryData("abcdef12\0-3456-7890-abcd-ef1234567890", true),
+        registryData("abcdef12-3456-7890-abcd-ef12345678" + (char) 0xe9 + "90", true),
+        {0x61, 0x00, 0x00, (byte) 0xd8, 0x62, 0x00},
+        {0x61, 0x00, 0x62},
+        registryData("", true),
+    };
+
+    for (byte[] raw : bad) {
+      api.guid = raw;
+      ReadResult result = reader(api).read(Source.OS_MACHINE_ID);
+      assertThat(result.failure().reason()).isEqualTo(Reason.MISSING);
+    }
+  }
+
+  @Test
+  void noAdapterAtAllIsMissingNotAnIoError() {
+    FakeApi api = new FakeApi();
+
+    assertThat(reader(api).read(Source.PERMANENT_MAC).failure().reason())
         .isEqualTo(Reason.MISSING);
   }
 

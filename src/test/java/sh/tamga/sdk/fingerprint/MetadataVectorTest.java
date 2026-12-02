@@ -3,6 +3,7 @@ package sh.tamga.sdk.fingerprint;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
@@ -22,10 +23,10 @@ class MetadataVectorTest {
     return HwVectors.cases("metadata.json", "cases");
   }
 
-  @SuppressWarnings("unchecked")
   private static Map<String, Object> caller(JsonNode c) {
     JsonNode node = c.get("caller_metadata");
-    return node.isNull() ? null : JSON.convertValue(node, LinkedHashMap.class);
+    return node.isNull() ? null
+        : JSON.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() {});
   }
 
   private static HardwareFingerprint detected(JsonNode input) {

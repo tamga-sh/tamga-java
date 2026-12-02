@@ -106,8 +106,12 @@ final class Smbios {
       if (type == TYPE_SYSTEM && !sawSystem) {
         sawSystem = true;
         if (length >= UUID_END) {
-          uuid = Outcome.gated(Normalise.uuidBytes(
-              Arrays.copyOfRange(table, p + UUID_OFFSET, p + UUID_END), major, minor));
+          byte[] raw = Arrays.copyOfRange(table, p + UUID_OFFSET, p + UUID_END);
+          try {
+            uuid = Outcome.gated(Normalise.uuidBytes(raw, major, minor));
+          } finally {
+            Arrays.fill(raw, (byte) 0);
+          }
         }
         system = serialField(table, p, length, end);
       } else if (type == TYPE_BOARD && !sawBoard) {
@@ -136,13 +140,17 @@ final class Smbios {
     int index = table[p + SERIAL_INDEX_OFFSET] & 0xff;
     List<byte[]> strings = strings(table, p + length, stringsEnd);
     if (index == 0 || index > strings.size()) {
+      for (byte[] string : strings) {
+        Arrays.fill(string, (byte) 0);
+      }
       return Outcome.ofReason(Reason.MISSING);
     }
-    byte[] raw = strings.get(index - 1);
     try {
-      return Outcome.gated(Normalise.serial(raw));
+      return Outcome.gated(Normalise.serial(strings.get(index - 1)));
     } finally {
-      Arrays.fill(raw, (byte) 0);
+      for (byte[] string : strings) {
+        Arrays.fill(string, (byte) 0);
+      }
     }
   }
 

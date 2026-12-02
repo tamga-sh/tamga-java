@@ -1,6 +1,5 @@
 package sh.tamga.sdk.fingerprint;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
@@ -100,19 +99,46 @@ final class WindowsReader implements PlatformReader {
 
   private Outcome machineGuid() {
     try {
-      String guid = api.machineGuid();
-      if (guid == null) {
+      byte[] registry = api.machineGuid();
+      if (registry == null) {
         return Outcome.ofReason(Reason.MISSING);
       }
-      byte[] raw = guid.getBytes(StandardCharsets.UTF_8);
+      byte[] ascii = null;
       try {
-        return Outcome.gated(Normalise.machineId(raw));
+        ascii = registryText(registry);
+        return ascii == null ? Outcome.ofReason(Reason.MISSING)
+            : Outcome.gated(Normalise.machineId(ascii));
       } finally {
-        Arrays.fill(raw, (byte) 0);
+        wipe(registry);
+        wipe(ascii);
       }
     } catch (NativeFailure e) {
       return e.toOutcome();
     }
+  }
+
+  /**
+   * The ASCII bytes of a {@code REG_SZ} value's UTF-16LE data, or {@code null} when it is not text
+   * this SDK accepts: an odd length, a character above ASCII (a lone surrogate included), or a NUL
+   * anywhere but the single terminator. Nothing is truncated at a NUL and nothing is replaced.
+   */
+  static byte[] registryText(byte[] utf16le) {
+    if (utf16le.length % 2 != 0) {
+      return null;
+    }
+    int units = utf16le.length / 2;
+    if (units > 0 && utf16le[utf16le.length - 2] == 0 && utf16le[utf16le.length - 1] == 0) {
+      units--;
+    }
+    byte[] out = new byte[units];
+    for (int i = 0; i < units; i++) {
+      if (utf16le[2 * i + 1] != 0) {
+        Arrays.fill(out, (byte) 0);
+        return null;
+      }
+      out[i] = utf16le[2 * i];
+    }
+    return out;
   }
 
   private static void wipe(byte[] bytes) {

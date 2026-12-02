@@ -2,7 +2,6 @@ package sh.tamga.sdk.fingerprint;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -53,7 +52,10 @@ final class AndroidReader implements PlatformReader {
       if (!(id instanceof String)) {
         return ReadResult.of(source, Outcome.ofReason(Reason.MISSING));
       }
-      byte[] raw = ((String) id).getBytes(StandardCharsets.UTF_8);
+      byte[] raw = Normalise.asciiBytes((String) id);
+      if (raw == null) {
+        return ReadResult.of(source, Outcome.ofReason(Reason.MISSING));
+      }
       try {
         return ReadResult.of(source, Outcome.gated(Normalise.machineId(raw)));
       } finally {

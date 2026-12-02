@@ -146,6 +146,25 @@ final class Normalise {
     return out.toString();
   }
 
+  /**
+   * The bytes of a Java string that came from the OS as text, or {@code null} when any character is
+   * not ASCII. A non-ASCII character is a byte outside {@code 0x20}-{@code 0x7E} and so
+   * {@code missing} anyway; refusing it here also stops {@code String.getBytes} from replacing a
+   * lone surrogate with {@code ?}, which would turn invalid text into a plausible value.
+   */
+  static byte[] asciiBytes(String text) {
+    byte[] out = new byte[text.length()];
+    for (int i = 0; i < out.length; i++) {
+      char c = text.charAt(i);
+      if (c > 0x7f) {
+        Arrays.fill(out, (byte) 0);
+        return null;
+      }
+      out[i] = (byte) c;
+    }
+    return out;
+  }
+
   private static void swap(byte[] b, int i, int j) {
     byte t = b[i];
     b[i] = b[j];

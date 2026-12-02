@@ -27,7 +27,6 @@ import java.util.regex.Pattern;
  */
 final class LinuxReader implements PlatformReader {
 
-  private static final int MAX_FILE_BYTES = 1 << 20;
   private static final int MAX_CHAIN_STEPS = 32;
   private static final Pattern MAJ_MIN = Pattern.compile("[0-9]+:[0-9]+");
   private static final Pattern NVME_DISK = Pattern.compile("nvme([0-9]+)n[0-9]+");
@@ -321,7 +320,7 @@ final class LinuxReader implements PlatformReader {
       return new FileRead(null, null);
     }
     try (InputStream in = Files.newInputStream(path)) {
-      return new FileRead(in.readNBytes(MAX_FILE_BYTES), null);
+      return new FileRead(in.readAllBytes(), null);
     } catch (NoSuchFileException e) {
       return new FileRead(null, null);
     } catch (AccessDeniedException e) {

@@ -1,19 +1,18 @@
 package sh.tamga.sdk.fingerprint;
 
 import com.sun.jna.Function;
-import com.sun.jna.LastErrorException;
 import com.sun.jna.Memory;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
-import com.sun.jna.platform.win32.Advapi32Util;
+import com.sun.jna.platform.win32.Advapi32;
 import com.sun.jna.platform.win32.Kernel32;
-import com.sun.jna.platform.win32.Win32Exception;
 import com.sun.jna.platform.win32.WinBase;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.WinReg;
 import com.sun.jna.ptr.IntByReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -36,8 +35,10 @@ final class JnaWindowsApi implements WindowsApi {
   private static final int ERROR_MORE_DATA = 234;
   private static final int ERROR_INSUFFICIENT_BUFFER = 122;
   private static final int ERROR_BUFFER_OVERFLOW = 111;
-  private static final int ERROR_FILE_NOT_FOUND = 2;
   private static final int ERROR_BAD_LENGTH = 24;
+  private static final int ERROR_NO_DATA = 232;
+  private static final int INITIAL_REGISTRY_BYTES = 256;
+  private static final int MAX_REGISTRY_BYTES = 64 * 1024;
 
   /** Firmware and adapter tables are tens of KiB; anything past this is treated as a fault. */
   private static final int MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -193,6 +194,10 @@ final class JnaWindowsApi implements WindowsApi {
         if (result == ERROR_BUFFER_OVERFLOW) {
           continue;
         }
+        if (result == ERROR_NO_DATA) {
+          // No adapter at all: nothing eligible, which is `missing`, not an I/O failure.
+          return new ArrayList<>();
+        }
         if (result != 0) {
           throw failure(result);
         }
@@ -236,20 +241,40 @@ final class JnaWindowsApi implements WindowsApi {
   }
 
   @Override
-  public String machineGuid() throws NativeFailure {
-    // SAFETY: a registry read through JNA's checked wrapper. KEY_WOW64_64KEY selects the 64-bit
-    // view, so a 32-bit JVM on 64-bit Windows reads the same value a 64-bit process does.
+  public byte[] machineGuid() throws NativeFailure {
+    // SAFETY: the key handle is closed in the finally block on every path. KEY_WOW64_64KEY selects
+    // the 64-bit view, so a 32-bit JVM on 64-bit Windows reads the value a 64-bit process does. The
+    // data is read raw rather than through a string helper that would stop at the first NUL.
+    WinReg.HKEYByReference key = new WinReg.HKEYByReference();
+    int opened = Advapi32.INSTANCE.RegOpenKeyEx(WinReg.HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Microsoft\\Cryptography", 0, WinNT.KEY_READ | WinNT.KEY_WOW64_64KEY, key);
+    if (opened != 0) {
+      throw failure(opened);
+    }
     try {
-      return Advapi32Util.registryGetStringValue(WinReg.HKEY_LOCAL_MACHINE,
-          "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid", WinNT.KEY_WOW64_64KEY);
-    } catch (Win32Exception e) {
-      int code = e.getErrorCode();
-      if (code == ERROR_FILE_NOT_FOUND) {
-        return null;
+      int size = INITIAL_REGISTRY_BYTES;
+      for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        byte[] data = new byte[size];
+        IntByReference type = new IntByReference();
+        IntByReference length = new IntByReference(size);
+        int result = Advapi32.INSTANCE.RegQueryValueEx(key.getValue(), "MachineGuid", 0, type,
+            data, length);
+        try {
+          if (result == 0) {
+            return type.getValue() == WinNT.REG_SZ
+                ? Arrays.copyOf(data, Math.min(length.getValue(), size)) : null;
+          }
+          if (result != ERROR_MORE_DATA || length.getValue() > MAX_REGISTRY_BYTES) {
+            throw failure(result);
+          }
+          size = Math.max(length.getValue(), size * 2);
+        } finally {
+          Arrays.fill(data, (byte) 0);
+        }
       }
-      throw failure(code);
-    } catch (LastErrorException e) {
-      throw failure(e.getErrorCode());
+      throw NativeFailure.windows(ERROR_MORE_DATA);
+    } finally {
+      Advapi32.INSTANCE.RegCloseKey(key.getValue());
     }
   }
 
