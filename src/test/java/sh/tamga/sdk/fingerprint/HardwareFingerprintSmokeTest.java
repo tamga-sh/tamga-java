@@ -75,13 +75,14 @@ class HardwareFingerprintSmokeTest {
   }
 
   @Test
-  void onWindowsWithJnaEverySourceReadsValue() {
+  void onWindowsWithJnaEverySourceReadsValueExceptDiskWithoutSerial() {
     assumeTrue(Platform.current() == Platform.WINDOWS && jnaPresent());
 
-    // windows-latest (a Hyper-V virtual machine) returned a value for each of these five sources in
-    // CI run 46926104827; each is asserted because it was observed, not assumed.
+    // windows-latest returned a value for each of these four sources in every CI run so far; each
+    // is asserted because it was observed. boot-disk-serial is separate: hosted Windows virtual
+    // machines vary, and some expose a disk descriptor with no serial at all.
     for (Source source : new Source[] {Source.SMBIOS_SYSTEM_UUID, Source.SMBIOS_SERIAL,
-        Source.BOOT_DISK_SERIAL, Source.PERMANENT_MAC, Source.OS_MACHINE_ID}) {
+        Source.PERMANENT_MAC, Source.OS_MACHINE_ID}) {
       ReadResult result = read(source);
       System.out.println("windows " + source.label() + ": "
           + (result.isValue() ? "value" : result.failure().toString()));
@@ -89,6 +90,67 @@ class HardwareFingerprintSmokeTest {
     }
     assertThat(HardwareFingerprints.detector(ACCOUNT).detect().source())
         .isEqualTo(Source.SMBIOS_SYSTEM_UUID);
+  }
+
+  @Test
+  void onWindowsWithJnaTheBootDiskSerialIsValueOrMissingProvenByTheDescriptor()
+      throws NativeFailure {
+    assumeTrue(Platform.current() == Platform.WINDOWS && jnaPresent());
+    WindowsApi api = JnaSupport.windows().api();
+    String drive = PlatformReaders.validDrive(System.getenv("SystemDrive"));
+    byte[] extents = api.volumeDiskExtents("\\\\.\\" + drive);
+    Outcome disk = WindowsBuffers.lowestDisk(extents);
+    assertThat(disk.isValue()).as("the system volume has a disk extent").isTrue();
+    byte[] descriptor = api.storageDeviceDescriptor(Integer.parseUnsignedInt(disk.value()));
+    try {
+      long size = u32(descriptor, 4);
+      long serialOffset = u32(descriptor, 24);
+      long busType = u32(descriptor, 28);
+      // Numbers only: structure, never a value.
+      System.out.println("windows boot-disk descriptor: extents=" + extents.length + " bytes,"
+          + " descriptor=" + descriptor.length + " bytes, Size=" + size + ", SerialNumberOffset="
+          + serialOffset + ", BusType=" + busType);
+
+      ReadResult result = read(Source.BOOT_DISK_SERIAL);
+
+      if (result.isValue()) {
+        System.out.println("windows boot-disk-serial: value");
+        byte[] raw = serialBytes(descriptor, serialOffset);
+        try {
+          String serial = Normalise.serial(raw);
+          assertThat(serial).as("the descriptor holds the serial the reader used").isNotNull();
+          String expected = Detector.create(ACCOUNT, Platform.WINDOWS, source -> null)
+              .hash(Source.BOOT_DISK_SERIAL, serial);
+          HardwareFingerprint detected = HardwareFingerprints.detector(ACCOUNT)
+              .sources(Source.BOOT_DISK_SERIAL).detect();
+          assertThat(detected.value()).isEqualTo(expected);
+        } finally {
+          java.util.Arrays.fill(raw, (byte) 0);
+        }
+      } else {
+        System.out.println("windows boot-disk-serial: " + result.failure());
+        assertThat(result.failure().reason()).isEqualTo(Reason.MISSING);
+        assertThat(serialOffset).as("the descriptor itself says there is no serial").isLessThan(36);
+      }
+    } finally {
+      java.util.Arrays.fill(extents, (byte) 0);
+      java.util.Arrays.fill(descriptor, (byte) 0);
+    }
+  }
+
+  private static long u32(byte[] b, int at) {
+    return (b[at] & 0xffL) | (b[at + 1] & 0xffL) << 8 | (b[at + 2] & 0xffL) << 16
+        | (b[at + 3] & 0xffL) << 24;
+  }
+
+  /** The NUL-terminated bytes at {@code offset}, as a caller who parsed the descriptor itself. */
+  private static byte[] serialBytes(byte[] descriptor, long offset) {
+    int start = (int) offset;
+    int end = start;
+    while (end < descriptor.length && descriptor[end] != 0) {
+      end++;
+    }
+    return java.util.Arrays.copyOfRange(descriptor, start, end);
   }
 
   @Test
