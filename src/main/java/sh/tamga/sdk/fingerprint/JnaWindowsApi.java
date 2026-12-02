@@ -233,8 +233,9 @@ final class JnaWindowsApi implements WindowsApi {
       Pointer namePointer = current.getPointer(nameOffset);
       String name = namePointer == null ? ""
           : namePointer.getString(0, StandardCharsets.US_ASCII.name());
-      adapters.add(new Adapter(name, current.getInt(typeOffset),
-          current.getByteArray(physicalOffset, length)));
+      byte[] address = current.getByteArray(physicalOffset, length);
+      adapters.add(new Adapter(name, current.getInt(typeOffset), address));
+      Arrays.fill(address, (byte) 0);
       current = current.getPointer(nextOffset);
     }
     return adapters;

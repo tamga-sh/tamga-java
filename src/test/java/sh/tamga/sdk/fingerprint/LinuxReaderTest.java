@@ -105,6 +105,73 @@ class LinuxReaderTest {
     }
   }
 
+  private void bootTree(String mountinfoMajMin) throws IOException {
+    file("proc/self/mountinfo", "28 1 " + mountinfoMajMin + " / / rw - ext4 /dev/root rw\n");
+    file("sys/devices/pci/block/sda/dev", "8:0\n");
+    file("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=SERIAL-INSIDE-ROOT\n");
+    Files.createDirectories(root.resolve("sys/dev/block"));
+    Files.deleteIfExists(root.resolve("sys/dev/block/8:0"));
+    Files.createSymbolicLink(root.resolve("sys/dev/block/8:0"),
+        java.nio.file.Paths.get("../../devices/pci/block/sda"));
+  }
+
+  @Test
+  void majMinThatIsNotDigitsColonDigitsIsMissingAndNeverBuildsPath() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    String[] bad = {"../../../x", "8:0/../8:0", "8", "8:", ":0", "a:b", "8:0\t", "8:-1", "８:0",
+        "8:0\u0001", "..:..", "8:0:0"};
+
+    for (String majMin : bad) {
+      bootTree(majMin);
+      Path outside = root.resolve("x");
+      assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+          .as(majMin).isEqualTo(Reason.MISSING);
+      assertThat(outside).doesNotExist();
+    }
+  }
+
+  @Test
+  void devFileThatIsNotMajMinIsMissingNotPathIntoTheTree() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    bootTree("8:0");
+    for (String dev : new String[] {"../../../run/udev/data/b8:0\n", "8:0/..\n", "\n", "x:y"}) {
+      file("sys/devices/pci/block/sda/dev", dev);
+
+      assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).failure().reason())
+          .as(dev).isEqualTo(Reason.MISSING);
+    }
+  }
+
+  @Test
+  void mountinfoSplitsOnAsciiSpaceOnlySoNonBreakingSpaceInPathIsHarmless()
+      throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    bootTree("8:0");
+    file("proc/self/mountinfo", "36 35 8:1 /a\u00a0b / rw - ext4 /dev/sda1 rw\n"
+        + "40 35 9:9 /x\u2003y /mnt rw - ext4 /dev/sdb1 rw\n");
+    Files.createSymbolicLink(root.resolve("sys/dev/block/8:1"),
+        java.nio.file.Paths.get("../../devices/pci/block/sda"));
+
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).value())
+        .isEqualTo("SERIAL-INSIDE-ROOT");
+  }
+
+  @Test
+  void anUnreadableUdevFileFallsThroughToTheNvmeSerial() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS, "needs symlinks and ':' in file names");
+    file("proc/self/mountinfo", "28 1 259:1 / / rw - ext4 /dev/root rw\n");
+    file("sys/devices/pci/nvme/nvme0/nvme0n1/dev", "259:0\n");
+    file("sys/class/nvme/nvme0/serial", "NVME-SERIAL-9\n");
+    Files.createDirectories(root.resolve("sys/dev/block"));
+    Files.createSymbolicLink(root.resolve("sys/dev/block/259:1"),
+        java.nio.file.Paths.get("../../devices/pci/nvme/nvme0/nvme0n1"));
+    Path udev = file("run/udev/data/b259:0", "E:ID_SERIAL_SHORT=FROM-UDEV\n");
+    assumeTrue(canTestPermissions(udev), "needs POSIX permissions and a non-root user");
+
+    assertThat(new LinuxReader(root).read(Source.BOOT_DISK_SERIAL).value())
+        .isEqualTo("NVME-SERIAL-9");
+  }
+
   @Test
   void sourceLinuxDoesNotHaveIsUnavailable() {
     assertThat(new LinuxReader(root).read(Source.PLATFORM_UUID).failure().reason())

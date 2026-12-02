@@ -104,6 +104,45 @@ class ActivationFingerprintTest {
   }
 
   @Test
+  void theDescriptionIsBoundToTheOptionsNotWrittenIntoTheCallersMetadata() {
+    Map<String, Object> mine = new LinkedHashMap<>();
+    mine.put("tier", "pro");
+    Map<String, Object> snapshot = new LinkedHashMap<>(mine);
+    CreateMachineOptions options = CreateMachineOptions.of("custom-fp", "lic-1")
+        .withMetadata(mine);
+
+    CreateMachineOptions once = options.describedForActivation();
+    CreateMachineOptions twice = once.describedForActivation();
+    String body = twice.toRequestBody().toString();
+
+    assertThat(mine).isEqualTo(snapshot);
+    assertThat(twice).isSameAs(once);
+    assertThat(body).contains("tier=pro").contains("scheme=custom");
+    assertThat(body.indexOf("scheme=custom")).isEqualTo(body.lastIndexOf("scheme=custom"));
+    // New metadata after the fact replaces the caller's keys, never the description.
+    assertThat(once.withMetadata(Collections.singletonMap("other", "x")).toRequestBody()
+        .toString()).contains("other=x").contains("scheme=custom").doesNotContain("tier");
+    // The options hold their own copy: editing the original map later changes nothing.
+    mine.put("late", "edit");
+    assertThat(once.toRequestBody().toString()).doesNotContain("late");
+    assertThat(options.toRequestBody().toString()).doesNotContain("scheme=custom");
+  }
+
+  @Test
+  void mergingNeverMutatesTheCallersMap() {
+    Map<String, Object> mine = new LinkedHashMap<>();
+    mine.put("a", 1);
+    Map<String, Object> snapshot = new LinkedHashMap<>(mine);
+
+    Map<String, Object> merged = FingerprintMetadata.merge(detected, mine);
+    merged.put("changed", true);
+
+    assertThat(mine).isEqualTo(snapshot);
+    assertThat(FingerprintMetadata.merge(null, mine)).containsKey("fingerprint");
+    assertThat(mine).isEqualTo(snapshot);
+  }
+
+  @Test
   void theResultsAreValueObjects() {
     HardwareFingerprint same = Detector.create(NS, Platform.LINUX,
         source -> ReadResult.ofValue("S3Z9NB0K123456A")).sources(Source.BOOT_DISK_SERIAL)

@@ -207,6 +207,19 @@ class WindowsReaderTest {
   }
 
   @Test
+  void everyAdapterAddressCopyIsWipedOnceTheReaderIsDone() {
+    FakeApi api = new FakeApi();
+    WindowsApi.Adapter first = new WindowsApi.Adapter("{BBBB}", 6, new byte[] {2, 0, 0, 0, 0, 2});
+    WindowsApi.Adapter second = new WindowsApi.Adapter("{AAAA}", 6, new byte[] {2, 0, 0, 0, 0, 1});
+    api.adapters = new ArrayList<>(List.of(first, second));
+
+    assertThat(reader(api).read(Source.PERMANENT_MAC).value()).isEqualTo("02:00:00:00:00:01");
+
+    assertThat(first.physicalAddress()).containsOnly(0);
+    assertThat(second.physicalAddress()).containsOnly(0);
+  }
+
+  @Test
   void theMachineGuidIsLowercasedAndPlaceholderIsRefused() {
     FakeApi api = new FakeApi();
     api.guid = registryData("  ABCDEF12-3456-7890-ABCD-EF1234567890 ", true);

@@ -91,7 +91,13 @@ final class WindowsReader implements PlatformReader {
   private Outcome permanentMac() {
     try {
       List<WindowsApi.Adapter> adapters = api.adapters();
-      return WindowsBuffers.adapterMac(adapters);
+      try {
+        return WindowsBuffers.adapterMac(adapters);
+      } finally {
+        for (WindowsApi.Adapter adapter : adapters) {
+          adapter.wipe();
+        }
+      }
     } catch (NativeFailure e) {
       return e.toOutcome();
     }

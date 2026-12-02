@@ -37,6 +37,11 @@ interface WindowsApi {
     byte[] physicalAddress() {
       return physicalAddress.clone();
     }
+
+    /** Zeroes the address this adapter holds; the reader calls it once it has used the list. */
+    void wipe() {
+      java.util.Arrays.fill(physicalAddress, (byte) 0);
+    }
   }
 
   /**
