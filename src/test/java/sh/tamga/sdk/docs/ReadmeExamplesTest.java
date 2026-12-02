@@ -39,6 +39,17 @@ class ReadmeExamplesTest {
   }
 
   @Test
+  void theReadmeHardwareFingerprintExampleIsTheCompiledOne() throws IOException {
+    String source = read("src", "test", "java", "sh", "tamga", "sdk", "docs",
+        "HardwareFingerprintExample.java");
+    int start = source.indexOf("// README-EXAMPLE-START") + "// README-EXAMPLE-START".length();
+    int end = source.indexOf("// README-EXAMPLE-END");
+    String example = normalise(source.substring(start, end));
+
+    assertThat(normalise(read("README.md"))).contains(example);
+  }
+
+  @Test
   void theExampleBuildsClientThatIsPinnedAndRequiresSignedResponses() {
     TamgaClient client = SecureIntegration.client("a-license-key");
 

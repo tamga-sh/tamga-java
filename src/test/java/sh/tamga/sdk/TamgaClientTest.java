@@ -291,6 +291,48 @@ class TamgaClientTest {
     assertThat(server.getRequestCount()).isEqualTo(2);
   }
 
+  @Test
+  void activatingWithStringFingerprintDescribesItAsCustom() throws Exception {
+    enqueueJson(machineBody());
+    enqueueJson(licenseWithMeta("VALID", true));
+
+    client.activateMachine(CreateMachineOptions.of("fp-1", "lic-1")
+        .withMetadata(java.util.Collections.singletonMap("tier", "pro")), null);
+
+    String body = bodyOf(server.takeRequest());
+    assertThat(body).contains("\"tier\":\"pro\"")
+        .contains("\"fingerprint\":{\"scheme\":\"custom\"}");
+    // The string itself is the machine's fingerprint attribute, never part of the metadata.
+    assertThat(body.indexOf("fp-1")).isEqualTo(body.lastIndexOf("fp-1"));
+  }
+
+  @Test
+  void theClientsAccountSlugIsRefusedAsFingerprintNamespace() {
+    assertThatThrownBy(client::fingerprintDetector)
+        .isInstanceOf(sh.tamga.sdk.fingerprint.InvalidNamespaceException.class);
+    assertThatThrownBy(client::detectFingerprint)
+        .isInstanceOf(sh.tamga.sdk.fingerprint.InvalidNamespaceException.class);
+  }
+
+  @Test
+  void clientWithAnAccountUuidDetectsWithItAsTheNamespace() {
+    TamgaClient uuidClient = TamgaClient.builder("0b9d2f3e-5c61-4a7e-9d84-2f1c7a6b3e90")
+        .host(server.url("/").toString()).auth(AuthTransport.licenseKey("lic-abc")).build();
+
+    assertThat(uuidClient.fingerprintDetector()).isNotNull();
+  }
+
+  @Test
+  void activatingRefusesMetadataThatAlreadyHoldsTheReservedKeyBeforeAnyRequest() {
+    CreateMachineOptions options = CreateMachineOptions.of("fp-1", "lic-1")
+        .withMetadata(java.util.Collections.singletonMap("fingerprint", null));
+
+    assertThatThrownBy(() -> client.activateMachine(options, null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("fingerprint");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
   /**
    * The overage path: creation succeeds and the limit only appears at validation.
    *

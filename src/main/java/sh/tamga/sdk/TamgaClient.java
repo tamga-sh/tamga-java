@@ -24,6 +24,9 @@ import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.error.TamgaMachineOverLimitException;
 import sh.tamga.sdk.error.TamgaMeterLimitExceededException;
 import sh.tamga.sdk.error.TamgaTransportException;
+import sh.tamga.sdk.fingerprint.Detector;
+import sh.tamga.sdk.fingerprint.HardwareFingerprint;
+import sh.tamga.sdk.fingerprint.HardwareFingerprints;
 import sh.tamga.sdk.model.ActivationOptions;
 import sh.tamga.sdk.model.ActivationResult;
 import sh.tamga.sdk.model.Artifact;
@@ -125,13 +128,15 @@ public final class TamgaClient {
   private final Transport transport;
   private final EntitlementCache entitlementCache;
 
+  private final String accountId;
   private final String productId;
   private final boolean licenseKeyAuth;
   private final String description;
 
-  private TamgaClient(Transport transport, EntitlementCache entitlementCache, String productId,
-      boolean licenseKeyAuth, String description) {
+  private TamgaClient(Transport transport, EntitlementCache entitlementCache, String accountId,
+      String productId, boolean licenseKeyAuth, String description) {
     this.transport = transport;
+    this.accountId = accountId;
     this.entitlementCache = entitlementCache;
     this.productId = productId;
     this.licenseKeyAuth = licenseKeyAuth;
@@ -708,10 +713,14 @@ public final class TamgaClient {
       ActivationOptions activationOptions) {
     ActivationOptions activationOpts =
         activationOptions == null ? ActivationOptions.defaults() : activationOptions;
+    // A fingerprint the vendor chose rather than the SDK detected is described as "custom", so the
+    // server can tell the two apart. Done before any request: a caller whose own metadata already
+    // holds the reserved key must find out without a machine row having been created.
+    CreateMachineOptions described = options.describedForActivation();
     Machine machine;
     boolean reused = false;
     try {
-      machine = createMachine(options);
+      machine = createMachine(described);
     } catch (TamgaApiException e) {
       // A create-time limit rejection is the same product event as an over-limit validate verdict,
       // so it is translated rather than passed through -- otherwise the caller has to handle two
@@ -768,6 +777,54 @@ public final class TamgaClient {
       throw new TamgaMachineOverLimitException(meta);
     }
     throw new TamgaActivationRejectedException(meta, machine, true);
+  }
+
+  /**
+   * Registers a machine under a fingerprint detected from its hardware.
+   *
+   * <p>Shorthand for {@code activateMachine(CreateMachineOptions.of(fingerprint, licenseId),
+   * scope)}: the activation also tells the server how the fingerprint was made, as
+   * {@code metadata.fingerprint}. See {@link #activateMachine(CreateMachineOptions, Scope)} for
+   * what it throws.
+   *
+   * @param fingerprint a fingerprint from {@link #detectFingerprint()} or a {@link Detector}
+   * @param licenseId the license to register the machine against
+   * @param scope the validation scope, or {@code null} for none
+   * @return the registered machine and the validation verdict
+   */
+  public ActivationResult activateMachine(HardwareFingerprint fingerprint, String licenseId,
+      Scope scope) {
+    return activateMachine(CreateMachineOptions.of(fingerprint, licenseId), scope);
+  }
+
+  /**
+   * Starts a hardware-fingerprint detector namespaced by this client's account.
+   *
+   * <p>Use it to pin a source or opt in to OS-install ids; {@link #detectFingerprint()} is the
+   * shorthand for the defaults.
+   *
+   * @return a detector with the default source order
+   * @throws sh.tamga.sdk.fingerprint.InvalidNamespaceException if this client's account id is a
+   *     slug rather than the account UUID. A slug is refused so one application using the slug and
+   *     another using the UUID cannot split one machine into two seats; pass the UUID to
+   *     {@link HardwareFingerprints#detector(java.util.UUID)} instead.
+   */
+  public Detector fingerprintDetector() {
+    return HardwareFingerprints.detector(accountId);
+  }
+
+  /**
+   * Detects this machine's hardware fingerprint with the default source order.
+   *
+   * <p>A blocking call of a few milliseconds that reads local files or makes local OS calls; it
+   * makes no network request. Do not call it from a UI thread or an event loop.
+   *
+   * @return the detected fingerprint
+   * @throws sh.tamga.sdk.fingerprint.NoUsableSourceException if no source is usable
+   * @throws sh.tamga.sdk.fingerprint.InvalidNamespaceException if the account id is a slug
+   */
+  public HardwareFingerprint detectFingerprint() {
+    return fingerprintDetector().detect();
   }
 
   /**
@@ -1637,7 +1694,7 @@ public final class TamgaClient {
       String description = "TamgaClient{accountId=" + accountId + ", host=" + parsed.redact()
           + ", auth=" + auth + "}";
       return new TamgaClient(transport, new EntitlementCache(System::currentTimeMillis),
-          productId, licenseKeyAuth, description);
+          accountId, productId, licenseKeyAuth, description);
     }
 
     private static String normalizeHost(String host) {

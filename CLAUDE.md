@@ -94,6 +94,8 @@ tamga-java/
 │   │       │                               #   CanonicalJson, TamgaJsonMapper
 │   │       ├── crypto/                     # Ed25519, AesGcm, Hkdf, Ecdsa, Rsa
 │   │       ├── checkout/                   # LicenseFile, MachineFile — PEM parse/verify/decrypt
+│   │       ├── fingerprint/                # hardware fingerprint detection (tamga-hw-v1); see
+│   │       │                               #   "Hardware fingerprint detection" below
 │   │       ├── proof/                      # OfflineProof — RSA-2048 PKCS#1v1.5, exact-order payload
 │   │       └── error/                      # TamgaCheckoutException, TamgaApiException + 13 typed
 │   │                                       #   subclasses, TamgaTransportException
@@ -118,6 +120,8 @@ consumers depend on.
 ./gradlew checkstyleMain checkstyleTest   # lint only
 ./gradlew spotbugsMain spotbugsTest       # static analysis only
 ./gradlew jacocoTestReport                # HTML/XML coverage report without the gate
+./gradlew testWithoutJna                  # the fingerprint tests with JNA removed from the classpath
+./gradlew -q fingerprintExample --args="<account-uuid>"   # prints only `<hex> <source label>`
 ```
 
 There is no `just`-style task runner in this repo — the Gradle wrapper (`./gradlew`, never a
@@ -643,6 +647,31 @@ source doc for the full set, including analytics/EE items that don't touch this 
   the rest off `attributes`, and its fixtures carry the enveloped shape and assert real values —
   so a regression to flat decoding fails the tests rather than passing quietly. Verified, not
   assumed; do not "simplify" either decode path.
+
+## Hardware fingerprint detection (`fingerprint/`, tamga-hw-v1)
+
+The normative contract is `../docs/plans/2026-12-02-hardware-fingerprint/README.md`; the shared
+vectors are copied, never regenerated here, into `src/test/resources/hardware-fingerprint-vectors`
+(see its `PROVENANCE.md`). `model/Fingerprint` is unchanged and still reads no hardware: detection
+is a separate class that ends in the same `Fingerprint` compute with the `tamga-hw-v1` components.
+
+- **JNA is optional and must never be linked.** Only `JnaWindowsApi` and `JnaMacApi` may name a
+  `com.sun.jna` class, and they are reached only through `JnaSupport`'s reflective load; a test
+  scans the class files and fails on any other link. Gradle publishes JNA through a feature variant
+  (`registerFeature("jna")`), which is what puts `<optional>true</optional>` in the POM. Do not
+  turn it into `compileOnly` (the POM would name nothing) or `implementation` (every consumer would
+  inherit it). `testWithoutJna` runs the fingerprint package with the jars filtered off the
+  classpath and asserts it really did.
+- **The native seam returns raw buffers.** `WindowsApi`/`MacApi` give back bytes and strings; every
+  parser, bounds check and normaliser is plain Java that runs on every OS. Keep new logic on the
+  Java side of that seam so it is covered on Linux.
+- **No raw value in any message.** `SourceFailure`, `NoUsableSourceException` and
+  `HardwareFingerprint.toString()` carry labels, reasons and OS error codes only. A JNA load error
+  is replaced by a constant hint on purpose.
+- **`os-machine-id` is opt-in, including when pinned.** Pinning it without
+  `allowOsInstallIds(true)`, an empty pin, and a repeated pin are `IllegalArgumentException`s.
+- **The `fingerprint` metadata key is reserved.** `FingerprintMetadata.merge` refuses a caller's own;
+  `activateMachine` describes a string fingerprint as `{"scheme": "custom"}` before any request.
 
 ## Offline binding and response signing (2026-11 hardening)
 

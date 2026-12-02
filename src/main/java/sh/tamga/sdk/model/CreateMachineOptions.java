@@ -2,6 +2,8 @@ package sh.tamga.sdk.model;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import sh.tamga.sdk.fingerprint.FingerprintMetadata;
+import sh.tamga.sdk.fingerprint.HardwareFingerprint;
 
 /**
  * Options for registering a machine against a license. {@code fingerprint} and {@code licenseId}
@@ -32,11 +34,13 @@ public final class CreateMachineOptions {
   private final Long memory;
   private final Long disk;
   private final Map<String, Object> metadata;
+  private final HardwareFingerprint detected;
+  private final boolean customDescribed;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   private CreateMachineOptions(String fingerprint, String licenseId, String name, String ip,
       String hostname, String platform, Integer cores, Long memory, Long disk,
-      Map<String, Object> metadata) {
+      Map<String, Object> metadata, HardwareFingerprint detected, boolean customDescribed) {
     this.fingerprint = fingerprint;
     this.licenseId = licenseId;
     this.name = name;
@@ -47,60 +51,109 @@ public final class CreateMachineOptions {
     this.memory = memory;
     this.disk = disk;
     this.metadata = metadata;
+    this.detected = detected;
+    this.customDescribed = customDescribed;
   }
 
   /** Creates options for the given machine fingerprint and owning license. Both are required. */
   public static CreateMachineOptions of(String fingerprint, String licenseId) {
     return new CreateMachineOptions(fingerprint, licenseId, null, null, null, null, null, null,
-        null, null);
+        null, null, null, false);
+  }
+
+  /**
+   * Creates options for a machine whose fingerprint was detected from its hardware.
+   *
+   * <p>The request also carries {@code metadata.fingerprint} -- the scheme, source and strength --
+   * so the server can tell how hard the fingerprint is to carry to another machine. The key is
+   * reserved: if {@link #withMetadata} supplies one, rendering the request body refuses with an
+   * {@link IllegalArgumentException} rather than overwriting or dropping it.
+   *
+   * @param fingerprint a fingerprint from {@code Detector.detect()}
+   * @param licenseId the owning license
+   * @return options for that machine
+   */
+  public static CreateMachineOptions of(HardwareFingerprint fingerprint, String licenseId) {
+    if (fingerprint == null) {
+      throw new NullPointerException("fingerprint");
+    }
+    return new CreateMachineOptions(fingerprint.value(), licenseId, null, null, null, null, null,
+        null, null, null, fingerprint, false);
   }
 
   /** Returns a copy with a display name. */
   public CreateMachineOptions withName(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, value, ip, hostname, platform, cores,
-        memory, disk, metadata);
+        memory, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy with an IP address. */
   public CreateMachineOptions withIp(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, value, hostname, platform, cores,
-        memory, disk, metadata);
+        memory, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy with a hostname. */
   public CreateMachineOptions withHostname(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, value, platform, cores,
-        memory, disk, metadata);
+        memory, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy with a platform identifier. */
   public CreateMachineOptions withPlatform(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, value, cores,
-        memory, disk, metadata);
+        memory, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy reporting a core count, which validation checks against the policy limit. */
   public CreateMachineOptions withCores(Integer value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, value,
-        memory, disk, metadata);
+        memory, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy reporting memory in <b>megabytes</b>. Not bytes -- see this class's note. */
   public CreateMachineOptions withMemory(Long value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        value, disk, metadata);
+        value, disk, metadata, detected, customDescribed);
   }
 
   /** Returns a copy reporting disk in <b>megabytes</b>. Not bytes -- see this class's note. */
   public CreateMachineOptions withDisk(Long value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        memory, value, metadata);
+        memory, value, metadata, detected, customDescribed);
   }
 
   /** Returns a copy carrying arbitrary metadata. */
   public CreateMachineOptions withMetadata(Map<String, Object> value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        memory, disk, value == null ? null : new LinkedHashMap<>(value));
+        memory, disk, value == null ? null : new LinkedHashMap<>(value), detected,
+        customDescribed);
+  }
+
+  /**
+   * Returns options that describe their fingerprint for an activation.
+   *
+   * <p>Options made from a detected fingerprint already do and are returned as they are. Any other
+   * fingerprint is one the vendor chose, so a copy is returned that renders
+   * {@code {"fingerprint": {"scheme": "custom"}}} into its metadata -- the custom string itself is
+   * never in it. The description is a property of these options, applied when the request body is
+   * rendered, not text written into the metadata: calling this twice, or setting new metadata
+   * afterwards, can neither duplicate it nor leave a stale one behind, and the caller's own map is
+   * never modified. Called by {@code TamgaClient.activateMachine}; there is no reason to call it
+   * directly.
+   *
+   * @return these options, or a copy that describes a custom fingerprint
+   * @throws IllegalArgumentException if the caller's metadata already holds the reserved
+   *     {@code fingerprint} key
+   */
+  public CreateMachineOptions describedForActivation() {
+    // Refuse now rather than when the body is rendered, so no request is made first.
+    FingerprintMetadata.merge(detected, metadata);
+    if (detected != null || customDescribed) {
+      return this;
+    }
+    return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
+        memory, disk, metadata, null, true);
   }
 
   /** Returns the machine fingerprint. */
@@ -132,7 +185,7 @@ public final class CreateMachineOptions {
     attributes.put("cores", cores);
     attributes.put("memory", memory);
     attributes.put("disk", disk);
-    attributes.put("metadata", metadata == null ? new LinkedHashMap<String, Object>() : metadata);
+    attributes.put("metadata", requestMetadata());
 
     Map<String, Object> licenseIdentifier = new LinkedHashMap<>();
     licenseIdentifier.put("type", "licenses");
@@ -150,5 +203,12 @@ public final class CreateMachineOptions {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("data", data);
     return body;
+  }
+
+  private Map<String, Object> requestMetadata() {
+    if (detected != null || customDescribed) {
+      return FingerprintMetadata.merge(detected, metadata);
+    }
+    return metadata == null ? new LinkedHashMap<String, Object>() : metadata;
   }
 }

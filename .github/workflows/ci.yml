@@ -108,14 +108,17 @@ jobs:
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         run: ./gradlew check --no-daemon
 
-      # Uploaded once per run, not once per matrix leg -- otherwise Codecov sees 6 reports for the
-      # same commit and PR annotations get noisy. ubuntu-latest / Java 17 is the canonical leg
-      # since it's the lower bound of the supported JDK matrix.
+      # Uploaded from the JDK 17 leg of each operating system, not from all six legs: Codecov merges
+      # the reports of one commit, and the lower-bound JDK is the canonical one per OS. One OS is not
+      # enough any more: the Windows and macOS hardware-fingerprint readers (JNA) execute only on
+      # their own operating system, so a report from ubuntu alone counts them as untested and fails
+      # the patch status for code that the other legs do run. No exclusion and no threshold change.
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.java == 17 && (github.event_name != 'pull_request' || steps.filter.outputs.code == 'true')
+        if: matrix.java == 17 && (github.event_name != 'pull_request' || steps.filter.outputs.code == 'true')
         uses: codecov/codecov-action@v7
         timeout-minutes: 10
         with:
           files: build/reports/jacoco/test/jacocoTestReport.xml
+          flags: ${{ matrix.os }}
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
