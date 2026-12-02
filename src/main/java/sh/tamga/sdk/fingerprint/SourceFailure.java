@@ -15,9 +15,16 @@ public final class SourceFailure implements java.io.Serializable {
 
   private static final long serialVersionUID = 1L;
 
+  /** The source that was tried. */
   private final Source source;
+
+  /** Why it produced no usable value. */
   private final Reason reason;
+
+  /** The operating-system error code, or {@code null} when there is none. */
   private final Integer osErrorCode;
+
+  /** What to do about it, or {@code null}. */
   private final String hint;
 
   SourceFailure(Source source, Reason reason, Integer osErrorCode, String hint) {
@@ -35,17 +42,29 @@ public final class SourceFailure implements java.io.Serializable {
     return new SourceFailure(source, Reason.NOT_ON_THIS_PLATFORM, null, hint);
   }
 
-  /** Returns the source that was tried. */
+  /**
+   * Returns the source that was tried.
+   *
+   * @return the source
+   */
   public Source source() {
     return source;
   }
 
-  /** Returns why it produced no usable value. */
+  /**
+   * Returns why it produced no usable value.
+   *
+   * @return the reason
+   */
   public Reason reason() {
     return reason;
   }
 
-  /** Returns the operating-system error code, present only for {@link Reason#IO_ERROR}. */
+  /**
+   * Returns the operating-system error code, present only for {@link Reason#IO_ERROR}.
+   *
+   * @return the code, if the OS supplied one
+   */
   public OptionalInt osErrorCode() {
     return osErrorCode == null ? OptionalInt.empty() : OptionalInt.of(osErrorCode);
   }
@@ -53,6 +72,8 @@ public final class SourceFailure implements java.io.Serializable {
   /**
    * Returns what to do about it, when there is something to do. Present for a Windows or macOS
    * read on a JVM without JNA, where it names the Maven coordinates to add.
+   *
+   * @return the hint, if any
    */
   public Optional<String> hint() {
     return Optional.ofNullable(hint);

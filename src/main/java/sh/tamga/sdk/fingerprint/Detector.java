@@ -1,6 +1,5 @@
 package sh.tamga.sdk.fingerprint;
 
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -65,12 +64,12 @@ public final class Detector {
   private final String namespace;
   private final List<Source> pinned;
   private final boolean allowOsInstallIds;
-  private final WeakReference<Object> androidContext;
+  private final Object androidContext;
   private final Platform platform;
   private final PlatformReader reader;
 
   private Detector(String namespace, List<Source> pinned, boolean allowOsInstallIds,
-      WeakReference<Object> androidContext, Platform platform, PlatformReader reader) {
+      Object androidContext, Platform platform, PlatformReader reader) {
     this.namespace = namespace;
     this.pinned = pinned;
     this.allowOsInstallIds = allowOsInstallIds;
@@ -133,16 +132,16 @@ public final class Detector {
 
   /**
    * Supplies the Android application {@code Context}, the only way to read
-   * {@code Settings.Secure.ANDROID_ID}. Ignored off Android. Held weakly, so a detector kept in a
-   * field never keeps an {@code Activity} alive; the caller keeps its own reference for as long as
-   * it will call {@link #detect()}.
+   * {@code Settings.Secure.ANDROID_ID}. Ignored off Android. What is kept is the context's
+   * {@code getApplicationContext()}, not the context passed in, so a detector held in a field can
+   * never keep an {@code Activity} alive.
    *
    * @param context an {@code android.content.Context}
    * @return a new detector
    */
   public Detector androidContext(Object context) {
     return new Detector(namespace, pinned, allowOsInstallIds,
-        context == null ? null : new WeakReference<>(context), platform, reader);
+        AndroidReader.applicationContext(context), platform, reader);
   }
 
   /**
@@ -156,7 +155,7 @@ public final class Detector {
   public HardwareFingerprint detect() {
     Platform actual = platform == null ? Platform.current() : platform;
     PlatformReader actualReader = reader == null
-        ? PlatformReaders.forPlatform(actual, androidContext == null ? null : androidContext.get())
+        ? PlatformReaders.forPlatform(actual, androidContext)
         : reader;
     List<Source> order = order(actual);
     String unavailable = pinned == null ? actualReader.unavailableHint() : null;
@@ -174,6 +173,11 @@ public final class Detector {
       failures.add(result.failure());
     }
     throw new NoUsableSourceException(failures);
+  }
+
+  /** The context this detector holds, for the test that checks it is the application context. */
+  Object androidContextForTest() {
+    return androidContext;
   }
 
   /** The pin, for tests that check configuring leaves the original alone. */

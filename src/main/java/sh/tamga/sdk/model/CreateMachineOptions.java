@@ -71,6 +71,7 @@ public final class CreateMachineOptions {
    *
    * @param fingerprint a fingerprint from {@code Detector.detect()}
    * @param licenseId the owning license
+   * @return options for that machine
    */
   public static CreateMachineOptions of(HardwareFingerprint fingerprint, String licenseId) {
     if (fingerprint == null) {
@@ -141,6 +142,7 @@ public final class CreateMachineOptions {
    * never modified. Called by {@code TamgaClient.activateMachine}; there is no reason to call it
    * directly.
    *
+   * @return these options, or a copy that describes a custom fingerprint
    * @throws IllegalArgumentException if the caller's metadata already holds the reserved
    *     {@code fingerprint} key
    */

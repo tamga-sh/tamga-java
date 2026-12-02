@@ -41,12 +41,20 @@ public enum Source {
     this.strength = strength;
   }
 
-  /** Returns the wire string, for example {@code "boot-disk-serial"}. */
+  /**
+   * Returns the wire string, for example {@code "boot-disk-serial"}.
+   *
+   * @return the stable wire string
+   */
   public String label() {
     return label;
   }
 
-  /** Returns how hard a fingerprint from this source is to carry to another machine. */
+  /**
+   * Returns how hard a fingerprint from this source is to carry to another machine.
+   *
+   * @return the strength
+   */
   public Strength strength() {
     return strength;
   }
@@ -55,6 +63,8 @@ public enum Source {
    * Looks a source up by its wire string, as an application does with the label it stored after
    * its first activation.
    *
+   * @param label the wire string, for example the one stored after the first activation
+   * @return the source with that label
    * @throws IllegalArgumentException if no source has that label
    */
   public static Source fromLabel(String label) {

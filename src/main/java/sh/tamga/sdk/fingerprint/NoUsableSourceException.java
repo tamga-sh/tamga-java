@@ -20,7 +20,10 @@ public final class NoUsableSourceException extends RuntimeException {
 
   private static final long serialVersionUID = 1L;
 
+  /** Every source tried, in order. */
   private final ArrayList<SourceFailure> failures;
+
+  /** What to do when nothing was tried because a library is missing, or {@code null}. */
   private final String hint;
 
   NoUsableSourceException(List<SourceFailure> failures) {
@@ -36,12 +39,18 @@ public final class NoUsableSourceException extends RuntimeException {
   /**
    * Returns the reason for the error as a whole, present only when nothing was tried because this
    * platform has no source to try; then it is {@link Reason#NOT_ON_THIS_PLATFORM}.
+   *
+   * @return the reason, or empty when sources were tried
    */
   public Optional<Reason> reason() {
     return failures.isEmpty() ? Optional.of(Reason.NOT_ON_THIS_PLATFORM) : Optional.empty();
   }
 
-  /** Returns every source that was tried, in the order it was tried. */
+  /**
+   * Returns every source that was tried, in the order it was tried.
+   *
+   * @return the failures, unmodifiable; empty when nothing was tried
+   */
   public List<SourceFailure> failures() {
     return Collections.unmodifiableList(failures);
   }
@@ -49,6 +58,8 @@ public final class NoUsableSourceException extends RuntimeException {
   /**
    * Returns what to do about it when nothing was tried because a required library is missing: the
    * Maven coordinates of JNA on Windows and macOS. Empty otherwise.
+   *
+   * @return the hint, if any
    */
   public Optional<String> hint() {
     return Optional.ofNullable(hint);

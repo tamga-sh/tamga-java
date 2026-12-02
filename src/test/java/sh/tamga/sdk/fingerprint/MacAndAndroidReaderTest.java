@@ -77,7 +77,13 @@ class MacAndAndroidReaderTest {
     public FakeResolver getContentResolver() {
       return new FakeResolver();
     }
+
+    public Object getApplicationContext() {
+      return APPLICATION;
+    }
   }
+
+  private static final Object APPLICATION = new Object();
 
   /** Stand-in for {@code android.content.ContentResolver}. */
   public static class FakeResolver {
@@ -114,6 +120,20 @@ class MacAndAndroidReaderTest {
   private static AndroidReader android(Object context, Class<?> secure) {
     return new AndroidReader(context, FakeContext.class.getName(), FakeResolver.class.getName(),
         secure.getName());
+  }
+
+  @Test
+  void applicationContextIsPreferredWhenTheContextHasOne() {
+    Detector detector = HardwareFingerprints.detector("0b9d2f3e-5c61-4a7e-9d84-2f1c7a6b3e90");
+    FakeContext activity = new FakeContext();
+
+    assertThat(AndroidReader.applicationContext(activity, FakeContext.class.getName()))
+        .isSameAs(APPLICATION);
+    assertThat(AndroidReader.applicationContext("plain", "no.such.Context")).isEqualTo("plain");
+    assertThat(AndroidReader.applicationContext(null)).isNull();
+    assertThat(AndroidReader.applicationContext(activity)).isSameAs(activity);
+    assertThat(detector.androidContext(activity).androidContextForTest()).isSameAs(activity);
+    assertThat(detector.androidContext(null).androidContextForTest()).isNull();
   }
 
   @Test

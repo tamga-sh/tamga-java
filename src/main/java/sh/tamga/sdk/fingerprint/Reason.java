@@ -28,7 +28,11 @@ public enum Reason {
     this.label = label;
   }
 
-  /** Returns the wire string, for example {@code "permission-denied"}. */
+  /**
+   * Returns the wire string, for example {@code "permission-denied"}.
+   *
+   * @return the stable wire string
+   */
   public String label() {
     return label;
   }

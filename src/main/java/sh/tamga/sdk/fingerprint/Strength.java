@@ -23,7 +23,11 @@ public enum Strength {
     this.label = label;
   }
 
-  /** Returns the wire string, for example {@code "hardware-weak"}. */
+  /**
+   * Returns the wire string, for example {@code "hardware-weak"}.
+   *
+   * @return the stable wire string
+   */
   public String label() {
     return label;
   }

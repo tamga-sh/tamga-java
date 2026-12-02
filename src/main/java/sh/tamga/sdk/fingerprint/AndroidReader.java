@@ -34,6 +34,27 @@ final class AndroidReader implements PlatformReader {
     this.secureClass = secureClass;
   }
 
+  /**
+   * The application context of {@code context}, which cannot leak an {@code Activity}, or
+   * {@code context} itself when there is none to ask (not on Android, or the call fails).
+   */
+  static Object applicationContext(Object context) {
+    return applicationContext(context, CONTEXT_CLASS);
+  }
+
+  static Object applicationContext(Object context, String contextClass) {
+    if (context == null) {
+      return null;
+    }
+    try {
+      Object application = Class.forName(contextClass).getMethod("getApplicationContext")
+          .invoke(context);
+      return application != null ? application : context;
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      return context;
+    }
+  }
+
   @Override
   public ReadResult read(Source source) {
     if (source != Source.OS_MACHINE_ID) {

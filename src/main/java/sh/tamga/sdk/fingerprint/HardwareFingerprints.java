@@ -27,6 +27,7 @@ public final class HardwareFingerprints {
    * machine from one vendor to the next.
    *
    * @param accountId the Tamga account id
+   * @return a detector that uses the default source order
    * @throws NullPointerException if {@code accountId} is null
    */
   public static Detector detector(UUID accountId) {
@@ -43,6 +44,7 @@ public final class HardwareFingerprints {
    * slug and another using the UUID would split one machine into two seats.
    *
    * @param accountId the Tamga account UUID, {@code 8-4-4-4-12} lowercase hex
+   * @return a detector that uses the default source order
    * @throws InvalidNamespaceException if it is anything else
    */
   public static Detector detector(String accountId) {

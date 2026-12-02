@@ -583,9 +583,13 @@ seat only if it touches that one source. The result carries `source()` and `stre
 
 *Where this comes from.* The Linux column was measured as an unprivileged user on a VMware virtual
 machine for the plan's research (a virtual disk there can have no serial at all, and a container has
-no udev). The Windows and macOS columns are the plan's research (no administrator or root needed),
-plus a run as an ordinary user on GitHub's `windows-latest` and `macos-latest` virtual machines in
-this SDK's CI; neither was measured on bare metal, so a physical machine can differ.
+no udev). The Windows and macOS columns are the plan's research (no administrator or root needed).
+This SDK's own CI added one data point each, read as an ordinary user on GitHub-hosted virtual
+machines, from the smoke test's log of CI run 46946782674 (commit `b42cd75`): on `windows-latest`
+`smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`, `permanent-mac` and `os-machine-id` each
+returned a value, and on `macos-latest` `platform-uuid` and `smbios-serial` each returned a value.
+Hosted Windows images vary (some disks expose a descriptor with no serial, which is `missing`), and
+nothing was measured on bare metal, so a physical machine can differ.
 
 Default order, first usable wins: Windows `smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`,
 `permanent-mac`; macOS `platform-uuid`, `smbios-serial`; Linux `boot-disk-serial`, `permanent-mac`.
@@ -624,10 +628,11 @@ your products and a different one for every other vendor. A slug is refused as a
 
 **Windows and macOS need JNA, as an optional dependency.** Linux needs nothing. On Windows and macOS
 add the two artifacts below; without them `detect()` throws `NoUsableSourceException` with an empty
-attempts list, `reason()` `not-on-this-platform` and `hint()` naming the coordinates (a source you
-pin explicitly is still tried and reports the same hint), and nothing fails to load. If JNA is
-present but cannot start its native support (a read-only temporary directory, say), each source
-reports `io-error` with a hint instead of the error escaping. They are
+attempts list, `reason()` `not-on-this-platform` and `hint()` naming the coordinates. A source you
+pin explicitly is still tried, because a pin means "only these": that gives one
+`not-on-this-platform` failure per pinned source, each carrying the hint, and nothing fails to load.
+If JNA is present but cannot start its native support (a read-only temporary directory, say), each
+source reports `io-error` with a hint instead of the error escaping. The two artifacts are
 optional in the published POM, so a consumer that never calls detection does not inherit them.
 
 ```kotlin

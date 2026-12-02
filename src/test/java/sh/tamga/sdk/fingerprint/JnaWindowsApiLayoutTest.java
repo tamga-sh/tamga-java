@@ -98,27 +98,37 @@ class JnaWindowsApiLayoutTest {
   }
 
   @Test
-  void namePointerOutsideTheBufferEndsTheWalkKeepingEarlierAdapters() {
+  void namePointerOutsideTheBufferSkipsOnlyThatAdapterAndTheWalkContinues() {
     assumeTrue(jnaPresent());
     int pointerSize = Native.POINTER_SIZE;
-    Memory buffer = chain(pointerSize, "{GOOD}", "{BAD}");
+    Memory buffer = chain(pointerSize, "{FIRST}", "{BAD}", "{LAST}");
     Memory outside = new Memory(16);
     outside.write(0, new byte[] {'o', 0}, 0, 2);
     buffer.setPointer((long) recordSize(pointerSize) + 8 + pointerSize, outside);
 
     assertThat(walk(buffer)).extracting(WindowsApi.Adapter::adapterName)
-        .containsExactly("{GOOD}");
+        .containsExactly("{FIRST}", "{LAST}");
   }
 
   @Test
-  void nameWithoutTerminatorBeforeTheBufferEndEndsTheWalk() {
+  void nameWithoutTerminatorBeforeTheBufferEndSkipsThatAdapterAndKeepsTheOthers() {
+    assumeTrue(jnaPresent());
+    int pointerSize = Native.POINTER_SIZE;
+    Memory buffer = chain(pointerSize, "{A}", "{B}");
+    long lastName = 2L * recordSize(pointerSize) + NAME_SLOT;
+    for (long i = lastName; i < buffer.size(); i++) {
+      buffer.setByte(i, (byte) 'x');
+    }
+
+    assertThat(walk(buffer)).extracting(WindowsApi.Adapter::adapterName).containsExactly("{A}");
+  }
+
+  @Test
+  void nameWithHighBitByteSkipsThatAdapter() {
     assumeTrue(jnaPresent());
     int pointerSize = Native.POINTER_SIZE;
     Memory buffer = chain(pointerSize, "{A}");
-    long nameAt = recordSize(pointerSize);
-    for (long i = nameAt; i < buffer.size(); i++) {
-      buffer.setByte(i, (byte) 'x');
-    }
+    buffer.setByte(recordSize(pointerSize), (byte) 0xe9);
 
     assertThat(walk(buffer)).isEmpty();
   }

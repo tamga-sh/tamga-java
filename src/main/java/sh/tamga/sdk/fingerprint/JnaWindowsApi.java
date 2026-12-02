@@ -233,8 +233,8 @@ final class JnaWindowsApi implements WindowsApi {
    *
    * <p>Nothing in the chain is trusted: a record must lie wholly inside {@code [first, first+size)}
    * and its own {@code Length} must say it fits, and a name must start inside the buffer and end
-   * with a NUL inside it. The first record or name that fails ends the walk, keeping the adapters
-   * read so far.
+   * with a NUL inside it. A record whose {@code Length} or position is invalid ends the walk,
+   * keeping the adapters read so far; a record with a bad name is skipped and the walk goes on.
    *
    * @param first the start of the buffer {@code GetAdaptersAddresses} filled
    * @param size the size of that buffer in bytes
@@ -260,13 +260,14 @@ final class JnaWindowsApi implements WindowsApi {
         break;
       }
       String name = boundedName(current.getPointer(nameOffset), base, end);
-      if (name == null) {
-        break;
+      if (name != null) {
+        int length = Math.max(0, Math.min(current.getInt(lengthOffset), 8));
+        byte[] address = current.getByteArray(physicalOffset, length);
+        adapters.add(new Adapter(name, current.getInt(typeOffset), address));
+        Arrays.fill(address, (byte) 0);
       }
-      int length = Math.max(0, Math.min(current.getInt(lengthOffset), 8));
-      byte[] address = current.getByteArray(physicalOffset, length);
-      adapters.add(new Adapter(name, current.getInt(typeOffset), address));
-      Arrays.fill(address, (byte) 0);
+      // A bad name makes only this adapter ineligible: the record itself is sound, so the chain
+      // goes on, as the other SDKs do. A bad record Length or Next ends the walk above.
       current = current.getPointer(nextOffset);
     }
     return adapters;

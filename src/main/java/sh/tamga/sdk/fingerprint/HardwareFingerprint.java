@@ -26,17 +26,29 @@ public final class HardwareFingerprint {
     this.source = Objects.requireNonNull(source, "source");
   }
 
-  /** Returns the fingerprint: 64 lowercase hex characters, ready for the machine's request. */
+  /**
+   * Returns the fingerprint to send for the machine.
+   *
+   * @return 64 lowercase hex characters
+   */
   public String value() {
     return value;
   }
 
-  /** Returns the source the value was read from. Store {@code source().label()} on first use. */
+  /**
+   * Returns the source the value was read from. Store {@code source().label()} on first use.
+   *
+   * @return the source
+   */
   public Source source() {
     return source;
   }
 
-  /** Returns how hard this fingerprint is to carry to another machine. */
+  /**
+   * Returns how hard this fingerprint is to carry to another machine.
+   *
+   * @return the strength of the source
+   */
   public Strength strength() {
     return source.strength();
   }
@@ -46,6 +58,8 @@ public final class HardwareFingerprint {
    * {@code metadata.fingerprint} object the server derives its machine columns from.
    *
    * <p>A new map on every call.
+   *
+   * @return a new map holding {@code fingerprint: {scheme, source, strength}}
    */
   public Map<String, Object> metadata() {
     return FingerprintMetadata.merge(this, null);
