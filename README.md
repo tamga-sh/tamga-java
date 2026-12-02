@@ -448,9 +448,11 @@ String fingerprint = Fingerprint.builder()
 client.activateMachine(CreateMachineOptions.of(fingerprint, licenseId), null);
 ```
 
-**It reads no hardware identifiers.** What identifies a machine is a product decision — a cloned VM
-template shares its identifiers, a container has none, a replaced motherboard changes them — so the
-components are yours and this only fixes how they are combined.
+**`Fingerprint` reads no hardware identifiers.** What identifies a machine is a product decision — a
+cloned VM template shares its identifiers, a container has none, a replaced motherboard changes
+them — so the components are yours and this only fixes how they are combined. If you would rather
+not choose, [hardware detection](#hardware-fingerprints) is a separate, opt-in class that picks one
+source for you.
 
 The rule:
 
@@ -479,6 +481,144 @@ character or de-duplicating a repeated label would map two different machines on
 is the defect this exists to close. Labels must be non-empty ASCII printable (0x21–0x7E) excluding
 `=`, and unique; values may be empty, may contain `=`, may be non-ASCII, and may contain no ASCII
 control character once trimmed.
+
+### Hardware fingerprints
+
+`HardwareFingerprints` detects a fingerprint from the machine itself. It is additive: `Fingerprint`
+above is unchanged and stays the way to send a fingerprint you chose.
+
+```java
+import java.util.UUID;
+import sh.tamga.sdk.TamgaClient;
+import sh.tamga.sdk.fingerprint.HardwareFingerprint;
+import sh.tamga.sdk.fingerprint.HardwareFingerprints;
+import sh.tamga.sdk.fingerprint.NoUsableSourceException;
+import sh.tamga.sdk.fingerprint.Source;
+import sh.tamga.sdk.model.ActivationResult;
+import sh.tamga.sdk.model.CreateMachineOptions;
+
+/** The README's hardware-fingerprint example, kept compiling. */
+public final class HardwareFingerprintExample {
+
+  private HardwareFingerprintExample() {
+  }
+
+  /** First activation: detect with the defaults, activate, and remember where it came from. */
+  static String firstActivation(TamgaClient client, String licenseId) {
+    HardwareFingerprint fingerprint = client.detectFingerprint();
+    ActivationResult result = client.activateMachine(fingerprint, licenseId, null);
+    // Store this in your app's config; the machine id is result.machine().id().
+    return fingerprint.source().label();
+  }
+
+  /** Every later launch: detect from the source you saved, so the source can never switch. */
+  static HardwareFingerprint laterLaunch(UUID accountId, String savedLabel) {
+    return HardwareFingerprints.detector(accountId)
+        .sources(Source.fromLabel(savedLabel))
+        .detect();
+  }
+
+  /** A root Linux service pins the SMBIOS UUID; the default order never reads it. */
+  static HardwareFingerprint rootService(UUID accountId) {
+    return HardwareFingerprints.detector(accountId)
+        .sources(Source.SMBIOS_SYSTEM_UUID)
+        .detect();
+  }
+
+  /** A container or an auto-scaled node has no hardware identity: say what identifies it. */
+  static boolean hasHardwareIdentity(TamgaClient client) {
+    try {
+      client.detectFingerprint();
+      return true;
+    } catch (NoUsableSourceException e) {
+      // e.failures() lists every source tried and why; use Fingerprint.builder() with a
+      // deployment id instead.
+      return false;
+    }
+  }
+}
+```
+
+**Hardware or custom.** Use detection for a desktop or a server that is a machine. Use `Fingerprint`
+with a value you control for anything detection cannot see through: containers, Kubernetes pods
+(use a deployment id), auto-scaled or ephemeral nodes, CI runners, and per-user rather than
+per-machine licensing. `NoUsableSourceException` lists every source tried and why, so a container
+fails loudly instead of quietly taking the host's identity.
+
+**One source per fingerprint, never a hash of several.** A harmless hardware change then costs a
+seat only if it touches that one source. The result carries `source()` and `strength()`.
+
+| Source (`label()`) | Strength | Where | Readable without root or administrator? |
+|---|---|---|---|
+| `smbios-system-uuid` | hardware | Windows (default), Linux (pinned only) | Windows: yes. Linux: **no**, root only |
+| `smbios-serial` | hardware | Windows (system serial, then baseboard serial), macOS (`IOPlatformSerialNumber`), Linux (pinned only) | Windows: yes. macOS: yes. Linux: no |
+| `platform-uuid` | hardware | macOS | yes |
+| `boot-disk-serial` | hardware | Linux, Windows | yes, if the disk has a serial. Some virtual disks have none |
+| `permanent-mac` | hardware-weak | Linux, Windows | yes |
+| `os-machine-id` | os-install | Linux `/etc/machine-id`, Windows `MachineGuid` | yes. **Refused unless you opt in** |
+
+Default order, first usable wins: Windows `smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`,
+`permanent-mac`; macOS `platform-uuid`, `smbios-serial`; Linux `boot-disk-serial`, `permanent-mac`.
+Nothing here starts a process or makes a network call, and detection never depends on whether the
+process runs as root, so a root run and a user run of the same machine agree.
+
+**Root Linux services pin `smbios-system-uuid`.** It is the strongest source on Linux but only root
+can read it, so the default order never uses it. A service that runs as root calls
+`.sources(Source.SMBIOS_SYSTEM_UUID)`, as in the example above. A container running as root reads
+its *host's* UUID, so every container on one host would share a fingerprint: containers use
+`Fingerprint` with a deployment id.
+
+**Pin the source after the first activation.** Store `fingerprint.source().label()` in your
+application's config on first activation and detect with `.sources(Source.fromLabel(saved))` from
+then on. That stops a later switch of source — a disk that gains a serial, say — and does not weaken
+clone resistance, because the value is always re-read from the hardware.
+
+**Why OS-install ids are refused by default.** `/etc/machine-id` and `MachineGuid` are copied by a
+plain disk image, so a cloned machine would have the same fingerprint and share one seat. If your
+product accepts that, call `.allowOsInstallIds(true)`; the result then says `os-install`. Pinning
+`os-machine-id` also needs that opt-in, and a pin that is empty or repeats a source is refused with
+`IllegalArgumentException`.
+
+**Offline caveat.** A cached `.machine` file lets a clone run offline until its `exp`, and the server
+never learns of it. Check machine files out with a bounded `ttl` — for example 7 to 30 days.
+
+**Blocking call.** `detect()` takes a few milliseconds and does local reads. Do not call it on a UI
+thread, an event loop, or a reactive scheduler's non-blocking pool; run it once at startup, or on a
+worker thread.
+
+**Privacy.** Only a namespaced SHA-256 leaves the machine. The raw serial, UUID or MAC is read inside
+the detecting call, never logged, never put in an exception or `toString()`, and never written to
+disk. The namespace is your account's UUID, so one machine has the same fingerprint across all of
+your products and a different one for every other vendor. A slug is refused as a namespace
+(`InvalidNamespaceException`); pass the UUID.
+
+**Windows and macOS need JNA, as an optional dependency.** Linux needs nothing. On Windows and macOS
+add the two artifacts below; without them those platforms report every source as
+`not-on-this-platform` with a hint naming the coordinates, and nothing fails to load. They are
+optional in the published POM, so a consumer that never calls detection does not inherit them.
+
+```kotlin
+dependencies {
+    runtimeOnly("net.java.dev.jna:jna:5.19.1")
+    runtimeOnly("net.java.dev.jna:jna-platform:5.19.1")
+}
+```
+
+**Android** has no hardware serial a normal app can read, so the default result is
+`NoUsableSourceException`. `os-machine-id` there is `Settings.Secure.ANDROID_ID`, which is per
+app-signing key rather than per device: opt in with `.allowOsInstallIds(true)` and pass your
+application context with `.androidContext(context)`, or use `Fingerprint` with an id of your own.
+
+**What this protects.** Casual imaging and cloning, and honest integration mistakes. It does not stop
+a patched client from sending any string: the `source` and `strength` it reports are advisory until
+the server can verify them.
+
+To see what a machine reports, run the conformance program, which prints only
+`<fingerprint hex> <source label>`:
+
+```sh
+./gradlew -q fingerprintExample --args="<your-account-uuid>"
+```
 
 ## Offline verification
 
@@ -767,12 +907,13 @@ boundaries, not oversights.
 
 **Left to your application**
 
-- **Choosing what a machine fingerprint is made of.** No SDK in the fleet reads hardware
-  identifiers, and none will: a cloned VM template shares them, a container has none, a replaced
-  motherboard changes them, and no default is right for both a desktop app and a Kubernetes
-  sidecar. Producing a stable, device-specific, reasonably tamper-resistant set of components — and
-  keeping it stable across reinstalls — is yours. `Fingerprint` will combine them into one string
-  identically across all eight SDKs; see [Machine fingerprints](#machine-fingerprints).
+- **Choosing what a machine fingerprint is made of, when detection does not fit.** `Fingerprint`
+  reads no hardware identifiers, and [hardware detection](#hardware-fingerprints) is opt-in: a
+  cloned VM template shares its identifiers, a container has none, a replaced motherboard changes
+  them, and no default is right for both a desktop app and a Kubernetes sidecar. For containers,
+  pods, auto-scaled nodes and per-user licensing, producing a stable set of components is yours;
+  `Fingerprint` combines them into one string identically across all eight SDKs; see
+  [Machine fingerprints](#machine-fingerprints).
 - **Embedding the account public key**, plus its rotation and key-id handling. Offline verification
   takes the key as a parameter; getting it into the binary is out of scope.
 - **Persistence.** Nothing is written to disk. Storing `.lic`/`.machine` files, deciding when to

@@ -58,6 +58,17 @@ java {
         vendor.set(JvmVendorSpec.ADOPTIUM) // Temurin
     }
 
+    // Hardware-fingerprint readers for Windows and macOS call the OS through JNA, which is an
+    // OPTIONAL dependency: a consumer that never calls the detector, or runs only on Linux, must
+    // not inherit it. A Gradle feature variant is the one construct that publishes exactly that --
+    // the POM gets <optional>true</optional> entries and the Gradle module metadata gets the
+    // default `sh.tamga:tamga-sdk-jna` capability a consumer can ask for. A plain `compileOnly` would
+    // publish nothing at all and leave the coordinates undocumented. `usingSourceSet(main)` puts
+    // the feature's dependencies on main's compile classpath without a second source set.
+    registerFeature("jna") {
+        usingSourceSet(sourceSets["main"])
+    }
+
     // Deliberately NOT calling withSourcesJar()/withJavadocJar() here: this repo applies
     // com.vanniktech.maven.publish's MAIN plugin (not the `.base` variant), which internally
     // calls configureBasedOnAppliedPlugins() and already wires up its own sources/javadoc jar
@@ -133,6 +144,15 @@ dependencies {
     // not understand java.time types.
     api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
 
+    // --- Optional: Windows and macOS hardware-fingerprint readers (D13) ---
+    // Loaded reflectively, so nothing here is needed at runtime unless the detector reaches a
+    // Windows or macOS machine. Without these two jars the readers report `not-on-this-platform`
+    // with a hint naming these coordinates. Pinned after the JAVA-0b recheck on 2026-12-02:
+    // 5.19.1 is the latest release (2026-06-12), OSV lists no advisory for either artifact, and
+    // jna is Apache-2.0 OR LGPL-2.1 (used under Apache-2.0) with jna-platform Apache-2.0.
+    "jnaImplementation"("net.java.dev.jna:jna:5.19.1")
+    "jnaImplementation"("net.java.dev.jna:jna-platform:5.19.1")
+
     // --- Test (test scope only) ---
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -146,9 +166,41 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver3-junit5:5.5.1")
 }
 
+// The cross-SDK conformance program: prints only `<fingerprint hex> <source label>`. Its own source
+// set, so it is linted like the rest but never ends up in the published jar.
+val example: SourceSet by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output + sourceSets.main.get().compileClasspath
+    runtimeClasspath += output + compileClasspath + sourceSets.main.get().runtimeClasspath
+}
+
+tasks.register<JavaExec>("fingerprintExample") {
+    description = "Prints this machine's hardware fingerprint; pass --args=\"<account-uuid> ...\"."
+    group = "application"
+    classpath = example.runtimeClasspath
+    mainClass.set("sh.tamga.sdk.example.DetectFingerprint")
+}
+
 tasks.test {
     useJUnitPlatform()
+    systemProperty("tamga.test.jna", "present")
     finalizedBy(tasks.jacocoTestReport)
+}
+
+// JAVA-10: the fingerprint suite runs a second time with JNA removed from the test runtime
+// classpath, because "without JNA" is a configuration real consumers ship and the readers branch
+// on it. The jar names are matched by prefix, so a JNA bump cannot silently stop the filter from
+// removing them; the suite also asserts the property below against the classpath it actually
+// got, so a filter that removed nothing fails instead of passing as a second copy of the first run.
+val testWithoutJna by tasks.registering(Test::class) {
+    description = "Runs the fingerprint tests with JNA absent from the runtime classpath."
+    group = "verification"
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath.filter { !it.name.startsWith("jna") }
+    systemProperty("tamga.test.jna", "absent")
+    filter {
+        includeTestsMatching("sh.tamga.sdk.fingerprint.*")
+    }
 }
 
 tasks.jacocoTestReport {
@@ -178,6 +230,7 @@ tasks.jacocoTestCoverageVerification {
 
 tasks.check {
     dependsOn(tasks.jacocoTestCoverageVerification)
+    dependsOn(testWithoutJna)
     // The publish workflow builds the javadoc jar, and a javadoc ERROR (an unresolved {@link},
     // say) fails the release after the tag and GitHub release already exist. v1.5.0 shipped that
     // way: `check` passed and nothing ran javadoc until the publish step. Warnings are not gated;
