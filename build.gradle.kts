@@ -180,6 +180,15 @@ tasks.register<JavaExec>("fingerprintExample") {
     mainClass.set("sh.tamga.sdk.example.DetectFingerprint")
 }
 
+// The hardware-fingerprint smoke test prints what each source produced on the machine that runs it
+// (reasons and value/no-value only, never a value), which is what a CI leg on Windows or macOS has
+// to show; the lines are few.
+tasks.withType<Test>().configureEach {
+    testLogging {
+        showStandardStreams = true
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
     systemProperty("tamga.test.jna", "present")
