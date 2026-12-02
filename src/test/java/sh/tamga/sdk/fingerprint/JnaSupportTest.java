@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -93,11 +94,11 @@ class JnaSupportTest {
     try (Stream<Path> files = Files.walk(packageDir)) {
       linking = files.filter(path -> path.toString().endsWith(".class"))
           .filter(path -> {
-            String name = path.getFileName().toString();
+            String name = Objects.requireNonNull(path.getFileName()).toString();
             return !name.startsWith("JnaWindowsApi") && !name.startsWith("JnaMacApi");
           })
           .filter(path -> containsBytes(path, needle))
-          .map(path -> path.getFileName().toString())
+          .map(path -> Objects.requireNonNull(path.getFileName()).toString())
           .collect(Collectors.toList());
     }
 

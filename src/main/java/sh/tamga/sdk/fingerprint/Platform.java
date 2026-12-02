@@ -10,6 +10,25 @@ enum Platform {
   ANDROID,
   OTHER;
 
+  /**
+   * Whether a reader for this platform exists for the source. A source outside this list is
+   * {@code not-on-this-platform} here and is never read.
+   */
+  boolean implementsSource(Source source) {
+    switch (this) {
+      case WINDOWS:
+        return source != Source.PLATFORM_UUID;
+      case MACOS:
+        return source == Source.PLATFORM_UUID || source == Source.SMBIOS_SERIAL;
+      case LINUX:
+        return source != Source.PLATFORM_UUID;
+      case ANDROID:
+        return source == Source.OS_MACHINE_ID;
+      default:
+        return false;
+    }
+  }
+
   /** Detects the platform this JVM is running on. */
   static Platform current() {
     return detect(System.getProperty("os.name"), System.getProperty("java.vm.name"),

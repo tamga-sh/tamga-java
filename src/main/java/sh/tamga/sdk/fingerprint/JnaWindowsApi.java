@@ -3,8 +3,8 @@ package sh.tamga.sdk.fingerprint;
 import com.sun.jna.Function;
 import com.sun.jna.LastErrorException;
 import com.sun.jna.Memory;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
-import com.sun.jna.Structure;
 import com.sun.jna.platform.win32.Advapi32Util;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Win32Exception;
@@ -14,7 +14,6 @@ import com.sun.jna.platform.win32.WinReg;
 import com.sun.jna.ptr.IntByReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -60,45 +59,18 @@ final class JnaWindowsApi implements WindowsApi {
    * {@code GetSystemFirmwareTable} and {@code GetAdaptersAddresses}, which {@code jna-platform}
    * does not map. They are bound by name through JNA's {@link Function} rather than a mapped
    * interface so the Java method names do not have to be the C ones; the stdcall convention is
-   * what 32-bit Windows needs and is identical to cdecl on 64-bit.
+   * what 32-bit Windows needs and is identical to cdecl on 64-bit. Held in a nested class so they
+   * are bound on first use, not when this class is loaded: the offset walker below is tested on
+   * every operating system and must not need kernel32.
    */
-  private static final Function GET_SYSTEM_FIRMWARE_TABLE =
-      Function.getFunction("kernel32", "GetSystemFirmwareTable", Function.ALT_CONVENTION);
+  private static final class Win32Functions {
+    static final Function GET_SYSTEM_FIRMWARE_TABLE =
+        Function.getFunction("kernel32", "GetSystemFirmwareTable", Function.ALT_CONVENTION);
 
-  private static final Function GET_ADAPTERS_ADDRESSES =
-      Function.getFunction("iphlpapi", "GetAdaptersAddresses", Function.ALT_CONVENTION);
+    static final Function GET_ADAPTERS_ADDRESSES =
+        Function.getFunction("iphlpapi", "GetAdaptersAddresses", Function.ALT_CONVENTION);
 
-  /**
-   * The leading part of {@code IP_ADAPTER_ADDRESSES_LH}, up to {@code IfType}. JNA computes the
-   * field offsets for the running architecture, which is what keeps the 32-bit and 64-bit layouts
-   * from being hand-counted here.
-   */
-  @Structure.FieldOrder({"length", "ifIndex", "next", "adapterName", "firstUnicastAddress",
-      "firstAnycastAddress", "firstMulticastAddress", "firstDnsServerAddress", "dnsSuffix",
-      "description", "friendlyName", "physicalAddress", "physicalAddressLength", "flags", "mtu",
-      "ifType"})
-  public static final class AdapterAddresses extends Structure {
-    // JNA maps these by position, not by name, and needs them public and mutable.
-    public int length;
-    public int ifIndex;
-    public Pointer next;
-    public Pointer adapterName;
-    public Pointer firstUnicastAddress;
-    public Pointer firstAnycastAddress;
-    public Pointer firstMulticastAddress;
-    public Pointer firstDnsServerAddress;
-    public Pointer dnsSuffix;
-    public Pointer description;
-    public Pointer friendlyName;
-    public byte[] physicalAddress = new byte[8];
-    public int physicalAddressLength;
-    public int flags;
-    public int mtu;
-    public int ifType;
-
-    AdapterAddresses(Pointer pointer) {
-      super(pointer);
-      read();
+    private Win32Functions() {
     }
   }
 
@@ -107,17 +79,17 @@ final class JnaWindowsApi implements WindowsApi {
     // SAFETY: GetSystemFirmwareTable writes at most `size` bytes into the buffer it is given and
     // returns the size it needed, which is checked against the buffer before use. The buffer is
     // native memory owned by this method and released in the finally block.
-    int size = GET_SYSTEM_FIRMWARE_TABLE.invokeInt(new Object[] {RSMB, 0, null, 0});
+    int size = firmwareTable(null, 0);
     if (size <= 0) {
       throw failure(Kernel32.INSTANCE.GetLastError());
     }
     for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
       if (size > MAX_BUFFER_BYTES) {
-        throw new NativeFailure(ERROR_INSUFFICIENT_BUFFER, false);
+        throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
       }
       Memory buffer = new Memory(size);
       try {
-        int written = GET_SYSTEM_FIRMWARE_TABLE.invokeInt(new Object[] {RSMB, 0, buffer, size});
+        int written = firmwareTable(buffer, size);
         if (written <= 0) {
           throw failure(Kernel32.INSTANCE.GetLastError());
         }
@@ -129,7 +101,7 @@ final class JnaWindowsApi implements WindowsApi {
         wipe(buffer);
       }
     }
-    throw new NativeFailure(ERROR_INSUFFICIENT_BUFFER, false);
+    throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
   }
 
   @Override
@@ -158,7 +130,7 @@ final class JnaWindowsApi implements WindowsApi {
           wipe(out);
         }
       }
-      throw new NativeFailure(ERROR_MORE_DATA, false);
+      throw NativeFailure.windows(ERROR_MORE_DATA);
     } finally {
       Kernel32.INSTANCE.CloseHandle(handle);
     }
@@ -194,7 +166,7 @@ final class JnaWindowsApi implements WindowsApi {
             wipe(out);
           }
         }
-        throw new NativeFailure(ERROR_MORE_DATA, false);
+        throw NativeFailure.windows(ERROR_MORE_DATA);
       } finally {
         wipe(query);
       }
@@ -212,11 +184,11 @@ final class JnaWindowsApi implements WindowsApi {
     IntByReference size = new IntByReference(16 * 1024);
     for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
       if (size.getValue() <= 0 || size.getValue() > MAX_BUFFER_BYTES) {
-        throw new NativeFailure(ERROR_INSUFFICIENT_BUFFER, false);
+        throw NativeFailure.windows(ERROR_INSUFFICIENT_BUFFER);
       }
       Memory buffer = new Memory(size.getValue());
       try {
-        int result = GET_ADAPTERS_ADDRESSES.invokeInt(
+        int result = Win32Functions.GET_ADAPTERS_ADDRESSES.invokeInt(
             new Object[] {AF_UNSPEC, GAA_FLAGS_SKIP_ADDRESS_LISTS, null, buffer, size});
         if (result == ERROR_BUFFER_OVERFLOW) {
           continue;
@@ -224,24 +196,41 @@ final class JnaWindowsApi implements WindowsApi {
         if (result != 0) {
           throw failure(result);
         }
-        return walkAdapters(buffer);
+        return walkAdapters(buffer, Native.POINTER_SIZE);
       } finally {
         wipe(buffer);
       }
     }
-    throw new NativeFailure(ERROR_BUFFER_OVERFLOW, false);
+    throw NativeFailure.windows(ERROR_BUFFER_OVERFLOW);
   }
 
-  private static List<Adapter> walkAdapters(Pointer first) {
+  /**
+   * Walks the {@code IP_ADAPTER_ADDRESSES_LH} chain by offset. The layout is the documented one:
+   * an 8-byte head ({@code Length}, {@code IfIndex}), then {@code Next} and {@code AdapterName},
+   * four address-list pointers, three string pointers, the 8-byte {@code PhysicalAddress}, and the
+   * DWORDs {@code PhysicalAddressLength}, {@code Flags}, {@code Mtu} and {@code IfType}. Only the
+   * pointers depend on the pointer size, so the offsets are derived from it rather than counted for
+   * one architecture. Offsets are fixed distances inside one adapter record that
+   * {@code GetAdaptersAddresses} wrote into the buffer.
+   *
+   * @param pointerSize 4 or 8
+   */
+  static List<Adapter> walkAdapters(Pointer first, int pointerSize) {
+    final int nextOffset = 8;
+    final int nameOffset = 8 + pointerSize;
+    final int physicalOffset = 8 + 9 * pointerSize;
+    final int lengthOffset = physicalOffset + 8;
+    final int typeOffset = physicalOffset + 20;
     List<Adapter> adapters = new ArrayList<>();
     Pointer current = first;
     for (int i = 0; i < MAX_ADAPTER_CHAIN && current != null; i++) {
-      AdapterAddresses entry = new AdapterAddresses(current);
-      int length = Math.max(0, Math.min(entry.physicalAddressLength, entry.physicalAddress.length));
-      String name = entry.adapterName == null ? ""
-          : entry.adapterName.getString(0, StandardCharsets.US_ASCII.name());
-      adapters.add(new Adapter(name, entry.ifType, Arrays.copyOf(entry.physicalAddress, length)));
-      current = entry.next;
+      int length = Math.max(0, Math.min(current.getInt(lengthOffset), 8));
+      Pointer namePointer = current.getPointer(nameOffset);
+      String name = namePointer == null ? ""
+          : namePointer.getString(0, StandardCharsets.US_ASCII.name());
+      adapters.add(new Adapter(name, current.getInt(typeOffset),
+          current.getByteArray(physicalOffset, length)));
+      current = current.getPointer(nextOffset);
     }
     return adapters;
   }
@@ -273,9 +262,12 @@ final class JnaWindowsApi implements WindowsApi {
     return handle;
   }
 
+  private static int firmwareTable(Memory buffer, int size) {
+    return Win32Functions.GET_SYSTEM_FIRMWARE_TABLE.invokeInt(new Object[] {RSMB, 0, buffer, size});
+  }
+
   private static NativeFailure failure(int code) {
-    return new NativeFailure(code == 0 ? ERROR_BAD_LENGTH : code,
-        code == NativeFailure.WINDOWS_ACCESS_DENIED);
+    return NativeFailure.windows(code == 0 ? ERROR_BAD_LENGTH : code);
   }
 
   private static void wipe(Memory memory) {

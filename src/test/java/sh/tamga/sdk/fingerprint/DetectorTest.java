@@ -129,7 +129,7 @@ class DetectorTest {
   }
 
   @Test
-  void anErrorThatTriedSourcesCarriesNoWholeErrorReason() {
+  void errorThatTriedSourcesCarriesNoWholeErrorReason() {
     FakeReader reader = new FakeReader();
 
     assertThatThrownBy(() -> on(Platform.LINUX, reader).detect())
@@ -138,7 +138,7 @@ class DetectorTest {
   }
 
   @Test
-  void anInvalidPinFailsBeforeAnyRead() {
+  void invalidPinFailsBeforeAnyRead() {
     FakeReader reader = new FakeReader();
 
     assertThatThrownBy(() -> on(Platform.LINUX, reader).sources(Source.PERMANENT_MAC,
@@ -178,7 +178,7 @@ class DetectorTest {
   }
 
   @Test
-  void anEmptyOrRepeatingPinIsRefused() {
+  void emptyOrRepeatingPinIsRefused() {
     Detector empty = on(Platform.LINUX, new FakeReader()).sources();
     Detector repeated = on(Platform.LINUX, new FakeReader())
         .sources(Source.PERMANENT_MAC, Source.PERMANENT_MAC);

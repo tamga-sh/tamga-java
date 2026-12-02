@@ -2,13 +2,13 @@ package sh.tamga.sdk.docs;
 
 // README-EXAMPLE-START
 import java.util.UUID;
+import java.util.function.Consumer;
 import sh.tamga.sdk.TamgaClient;
 import sh.tamga.sdk.fingerprint.HardwareFingerprint;
 import sh.tamga.sdk.fingerprint.HardwareFingerprints;
 import sh.tamga.sdk.fingerprint.NoUsableSourceException;
 import sh.tamga.sdk.fingerprint.Source;
 import sh.tamga.sdk.model.ActivationResult;
-import sh.tamga.sdk.model.CreateMachineOptions;
 
 /** The README's hardware-fingerprint example, kept compiling. */
 public final class HardwareFingerprintExample {
@@ -17,11 +17,12 @@ public final class HardwareFingerprintExample {
   }
 
   /** First activation: detect with the defaults, activate, and remember where it came from. */
-  static String firstActivation(TamgaClient client, String licenseId) {
+  static ActivationResult firstActivation(TamgaClient client, String licenseId,
+      Consumer<String> saveToConfig) {
     HardwareFingerprint fingerprint = client.detectFingerprint();
     ActivationResult result = client.activateMachine(fingerprint, licenseId, null);
-    // Store this in your app's config; the machine id is result.machine().id().
-    return fingerprint.source().label();
+    saveToConfig.accept(fingerprint.source().label());
+    return result;
   }
 
   /** Every later launch: detect from the source you saved, so the source can never switch. */

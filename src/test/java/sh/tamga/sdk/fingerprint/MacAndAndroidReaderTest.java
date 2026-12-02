@@ -1,0 +1,144 @@
+package sh.tamga.sdk.fingerprint;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+/** The macOS and Android readers over stand-ins for the platform: they run on every OS. */
+class MacAndAndroidReaderTest {
+
+  private static MacApi mac(String uuid, String serial, NativeFailure failure) {
+    return new MacApi() {
+      @Override
+      public String platformUuid() throws NativeFailure {
+        if (failure != null) {
+          throw failure;
+        }
+        return uuid;
+      }
+
+      @Override
+      public String platformSerial() throws NativeFailure {
+        if (failure != null) {
+          throw failure;
+        }
+        return serial;
+      }
+    };
+  }
+
+  @Test
+  void macReadsAndNormalisesTheUuidAndTheSerial() {
+    MacReader reader = new MacReader(
+        mac(" 4C4C4544-0042-3510-8039-B7C04F594D32\n", " C02XYZ123 ", null), "hint");
+
+    assertThat(reader.read(Source.PLATFORM_UUID).value())
+        .isEqualTo("4c4c4544-0042-3510-8039-b7c04f594d32");
+    assertThat(reader.read(Source.SMBIOS_SERIAL).value()).isEqualTo("C02XYZ123");
+  }
+
+  @Test
+  void macRefusesPlaceholderAndReportsMissingProperty() {
+    assertThat(new MacReader(mac("00000000-0000-0000-0000-000000000000", null, null), "h")
+        .read(Source.PLATFORM_UUID).failure().reason()).isEqualTo(Reason.PLACEHOLDER);
+    assertThat(new MacReader(mac(null, null, null), "h").read(Source.SMBIOS_SERIAL).failure()
+        .reason()).isEqualTo(Reason.MISSING);
+    assertThat(new MacReader(mac("not a uuid", null, null), "h").read(Source.PLATFORM_UUID)
+        .failure().reason()).isEqualTo(Reason.MISSING);
+  }
+
+  @Test
+  void macMapsNativeFailureAndKeepsTheCode() {
+    SourceFailure failure = new MacReader(mac(null, null, NativeFailure.other(-536870212)), "h")
+        .read(Source.PLATFORM_UUID).failure();
+
+    assertThat(failure.reason()).isEqualTo(Reason.IO_ERROR);
+    assertThat(failure.osErrorCode()).hasValue(-536870212);
+  }
+
+  @Test
+  void macSourcesItDoesNotHaveAreUnavailableAndWithoutJnaTheOthersCarryTheHint() {
+    MacReader withApi = new MacReader(mac("x", "y", null), "hint");
+    MacReader without = new MacReader(null, JnaSupport.HINT);
+
+    assertThat(withApi.read(Source.BOOT_DISK_SERIAL).failure().reason())
+        .isEqualTo(Reason.NOT_ON_THIS_PLATFORM);
+    assertThat(withApi.read(Source.OS_MACHINE_ID).failure().hint()).isEmpty();
+    assertThat(without.read(Source.PLATFORM_UUID).failure().hint()).hasValue(JnaSupport.HINT);
+    assertThat(without.read(Source.PERMANENT_MAC).failure().hint()).isEmpty();
+  }
+
+  /** Stand-ins for {@code android.content.Context} and friends, found by name. */
+  public static class FakeContext {
+    public FakeResolver getContentResolver() {
+      return new FakeResolver();
+    }
+  }
+
+  /** Stand-in for {@code android.content.ContentResolver}. */
+  public static class FakeResolver {
+  }
+
+  /** Stand-in for {@code android.provider.Settings.Secure}. */
+  public static class FakeSecure {
+    public static String getString(FakeResolver resolver, String name) {
+      return "android_id".equals(name) ? "9774D56D682E549C" : null;
+    }
+  }
+
+  /** A {@code Settings.Secure} that has no id. */
+  public static class FakeSecureWithoutId {
+    public static String getString(FakeResolver resolver, String name) {
+      return null;
+    }
+  }
+
+  /** A {@code Settings.Secure} whose id is a filler. */
+  public static class FakeSecureWithFiller {
+    public static String getString(FakeResolver resolver, String name) {
+      return "0000000000000000";
+    }
+  }
+
+  /** A {@code Settings.Secure} that refuses the read. */
+  public static class FakeSecureThatRefuses {
+    public static String getString(FakeResolver resolver, String name) {
+      throw new SecurityException("refused");
+    }
+  }
+
+  private static AndroidReader android(Object context, Class<?> secure) {
+    return new AndroidReader(context, FakeContext.class.getName(), FakeResolver.class.getName(),
+        secure.getName());
+  }
+
+  @Test
+  void androidReadsAndLowercasesTheAndroidId() {
+    assertThat(android(new FakeContext(), FakeSecure.class).read(Source.OS_MACHINE_ID).value())
+        .isEqualTo("9774d56d682e549c");
+  }
+
+  @Test
+  void androidWithoutContextIsUnavailableWithHintAndOtherSourcesDoNotExist() {
+    AndroidReader reader = new AndroidReader(null);
+
+    SourceFailure osId = reader.read(Source.OS_MACHINE_ID).failure();
+    assertThat(osId.reason()).isEqualTo(Reason.NOT_ON_THIS_PLATFORM);
+    assertThat(osId.hint()).hasValue(AndroidReader.HINT);
+    assertThat(reader.read(Source.BOOT_DISK_SERIAL).failure().hint()).isEmpty();
+  }
+
+  @Test
+  void androidReportsNullPlaceholderRefusalAndBrokenPlatformSeparately() {
+    assertThat(android(new FakeContext(), FakeSecureWithoutId.class).read(Source.OS_MACHINE_ID)
+        .failure().reason()).isEqualTo(Reason.MISSING);
+    assertThat(android(new FakeContext(), FakeSecureWithFiller.class).read(Source.OS_MACHINE_ID)
+        .failure().reason()).isEqualTo(Reason.PLACEHOLDER);
+    assertThat(android(new FakeContext(), FakeSecureThatRefuses.class).read(Source.OS_MACHINE_ID)
+        .failure().reason()).isEqualTo(Reason.PERMISSION_DENIED);
+    assertThat(new AndroidReader(new FakeContext()).read(Source.OS_MACHINE_ID).failure().reason())
+        .as("the real android classes are not on this JVM").isEqualTo(Reason.IO_ERROR);
+    assertThat(android("not a context", FakeSecure.class).read(Source.OS_MACHINE_ID).failure()
+        .reason()).isEqualTo(Reason.IO_ERROR);
+  }
+}

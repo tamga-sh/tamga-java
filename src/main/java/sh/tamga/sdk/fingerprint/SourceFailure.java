@@ -29,10 +29,6 @@ public final class SourceFailure {
     return new SourceFailure(source, reason, null, null);
   }
 
-  static SourceFailure ioError(Source source, int osErrorCode) {
-    return new SourceFailure(source, Reason.IO_ERROR, osErrorCode, null);
-  }
-
   static SourceFailure notOnThisPlatform(Source source, String hint) {
     return new SourceFailure(source, Reason.NOT_ON_THIS_PLATFORM, null, hint);
   }

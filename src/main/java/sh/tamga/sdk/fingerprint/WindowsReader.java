@@ -1,0 +1,123 @@
+package sh.tamga.sdk.fingerprint;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.Supplier;
+
+/**
+ * The Windows sources, interpreted in plain Java over the raw buffers a {@link WindowsApi}
+ * returns. Without JNA there is no {@code WindowsApi}: every source that exists on Windows is then
+ * {@code not-on-this-platform} with a hint naming the coordinates to add.
+ */
+final class WindowsReader implements PlatformReader {
+
+  private final WindowsApi api;
+  private final String missingApiHint;
+  private final String systemDrive;
+  private Smbios.Fields smbios;
+
+  /**
+   * Creates a reader.
+   *
+   * @param api the native calls, or {@code null} when JNA is unavailable
+   * @param missingApiHint what to tell the caller when {@code api} is {@code null}
+   * @param systemDrive the system drive such as {@code C:}
+   */
+  WindowsReader(WindowsApi api, String missingApiHint, String systemDrive) {
+    this.api = api;
+    this.missingApiHint = missingApiHint;
+    this.systemDrive = systemDrive;
+  }
+
+  @Override
+  public ReadResult read(Source source) {
+    if (!Platform.WINDOWS.implementsSource(source)) {
+      return ReadResult.ofFailure(source, Reason.NOT_ON_THIS_PLATFORM);
+    }
+    if (api == null) {
+      return ReadResult.ofFailure(SourceFailure.notOnThisPlatform(source, missingApiHint));
+    }
+    switch (source) {
+      case SMBIOS_SYSTEM_UUID:
+        return ReadResult.of(source, smbios().systemUuid());
+      case SMBIOS_SERIAL:
+        return ReadResult.of(source, OrderedFallback.resolveLazily(Arrays.<Supplier<Outcome>>asList(
+            () -> smbios().systemSerial(), () -> smbios().boardSerial())));
+      case BOOT_DISK_SERIAL:
+        return ReadResult.of(source, bootDiskSerial());
+      case PERMANENT_MAC:
+        return ReadResult.of(source, permanentMac());
+      default:
+        return ReadResult.of(source, machineGuid());
+    }
+  }
+
+  /** The firmware table is read and walked once per reader, however many sources use it. */
+  private Smbios.Fields smbios() {
+    if (smbios == null) {
+      try {
+        byte[] raw = api.rawSmbiosData();
+        try {
+          smbios = Smbios.parseRaw(raw);
+        } finally {
+          Arrays.fill(raw, (byte) 0);
+        }
+      } catch (NativeFailure e) {
+        smbios = Smbios.Fields.all(e.toOutcome());
+      }
+    }
+    return smbios;
+  }
+
+  private Outcome bootDiskSerial() {
+    byte[] extents = null;
+    byte[] descriptor = null;
+    try {
+      extents = api.volumeDiskExtents("\\\\.\\" + systemDrive);
+      Outcome disk = WindowsBuffers.lowestDisk(extents);
+      if (!disk.isValue()) {
+        return disk;
+      }
+      descriptor = api.storageDeviceDescriptor(Integer.parseUnsignedInt(disk.value()));
+      return WindowsBuffers.storageSerial(descriptor);
+    } catch (NativeFailure e) {
+      return e.toOutcome();
+    } finally {
+      wipe(extents);
+      wipe(descriptor);
+    }
+  }
+
+  private Outcome permanentMac() {
+    try {
+      List<WindowsApi.Adapter> adapters = api.adapters();
+      return WindowsBuffers.adapterMac(adapters);
+    } catch (NativeFailure e) {
+      return e.toOutcome();
+    }
+  }
+
+  private Outcome machineGuid() {
+    try {
+      String guid = api.machineGuid();
+      if (guid == null) {
+        return Outcome.ofReason(Reason.MISSING);
+      }
+      byte[] raw = guid.getBytes(StandardCharsets.UTF_8);
+      try {
+        return Outcome.gated(Normalise.machineId(raw));
+      } finally {
+        Arrays.fill(raw, (byte) 0);
+      }
+    } catch (NativeFailure e) {
+      return e.toOutcome();
+    }
+  }
+
+  private static void wipe(byte[] bytes) {
+    if (bytes != null) {
+      Arrays.fill(bytes, (byte) 0);
+    }
+  }
+}

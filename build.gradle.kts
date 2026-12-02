@@ -200,6 +200,10 @@ val testWithoutJna by tasks.registering(Test::class) {
     systemProperty("tamga.test.jna", "absent")
     filter {
         includeTestsMatching("sh.tamga.sdk.fingerprint.*")
+        // Builds a buffer out of JNA types, so it cannot even load without JNA; the run with JNA
+        // (`test`) executes it. Every other fingerprint test, including the reader and vector
+        // suites, runs in both configurations.
+        excludeTestsMatching("sh.tamga.sdk.fingerprint.JnaWindowsApiLayoutTest")
     }
 }
 

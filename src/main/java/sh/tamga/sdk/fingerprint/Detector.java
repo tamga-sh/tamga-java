@@ -221,7 +221,7 @@ public final class Detector {
     }
   }
 
-  private String hash(Source source, String value) {
+  String hash(Source source, String value) {
     return Fingerprint.builder()
         .add("scheme", HardwareFingerprint.SCHEME)
         .add("ns", namespace)
