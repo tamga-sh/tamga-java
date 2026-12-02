@@ -87,6 +87,25 @@ class LinuxReaderTest {
   }
 
   @Test
+  void refusedMountinfoAndNetworkDirectoryArePermissionDenied() throws IOException {
+    Path mountinfo = file("proc/self/mountinfo", "28 1 8:1 / / rw - ext4 /dev/root rw\n");
+    Path net = root.resolve("sys/class/net");
+    Files.createDirectories(net);
+    assumeTrue(canTestPermissions(mountinfo), "needs POSIX permissions and a non-root user");
+    Files.setPosixFilePermissions(net, PosixFilePermissions.fromString("---------"));
+    try {
+      LinuxReader reader = new LinuxReader(root);
+
+      assertThat(reader.read(Source.BOOT_DISK_SERIAL).failure().reason())
+          .isEqualTo(Reason.PERMISSION_DENIED);
+      assertThat(reader.read(Source.PERMANENT_MAC).failure().reason())
+          .isEqualTo(Reason.PERMISSION_DENIED);
+    } finally {
+      Files.setPosixFilePermissions(net, PosixFilePermissions.fromString("rwx------"));
+    }
+  }
+
+  @Test
   void sourceLinuxDoesNotHaveIsUnavailable() {
     assertThat(new LinuxReader(root).read(Source.PLATFORM_UUID).failure().reason())
         .isEqualTo(Reason.NOT_ON_THIS_PLATFORM);

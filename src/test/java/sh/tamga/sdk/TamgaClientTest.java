@@ -307,6 +307,22 @@ class TamgaClientTest {
   }
 
   @Test
+  void theClientsAccountSlugIsRefusedAsFingerprintNamespace() {
+    assertThatThrownBy(client::fingerprintDetector)
+        .isInstanceOf(sh.tamga.sdk.fingerprint.InvalidNamespaceException.class);
+    assertThatThrownBy(client::detectFingerprint)
+        .isInstanceOf(sh.tamga.sdk.fingerprint.InvalidNamespaceException.class);
+  }
+
+  @Test
+  void clientWithAnAccountUuidDetectsWithItAsTheNamespace() {
+    TamgaClient uuidClient = TamgaClient.builder("0b9d2f3e-5c61-4a7e-9d84-2f1c7a6b3e90")
+        .host(server.url("/").toString()).auth(AuthTransport.licenseKey("lic-abc")).build();
+
+    assertThat(uuidClient.fingerprintDetector()).isNotNull();
+  }
+
+  @Test
   void activatingRefusesMetadataThatAlreadyHoldsTheReservedKeyBeforeAnyRequest() {
     CreateMachineOptions options = CreateMachineOptions.of("fp-1", "lic-1")
         .withMetadata(java.util.Collections.singletonMap("fingerprint", null));
