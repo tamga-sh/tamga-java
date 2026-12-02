@@ -103,14 +103,47 @@ class DetectorTest {
   }
 
   @Test
-  void anUnrecognisedPlatformNamesEveryHardwareSourceAsUnavailable() {
-    PlatformReader unavailable =
-        source -> ReadResult.ofFailure(source, Reason.NOT_ON_THIS_PLATFORM);
+  void aPlatformWithNothingToTryReportsAnEmptyListAndTheReasonOnTheError() {
+    FakeReader reader = new FakeReader();
 
-    assertThatThrownBy(() -> Detector.create(NS, Platform.OTHER, unavailable).detect())
+    for (boolean allow : new boolean[] {false, true}) {
+      assertThatThrownBy(() -> on(Platform.OTHER, reader).allowOsInstallIds(allow).detect())
+          .isInstanceOfSatisfying(NoUsableSourceException.class, e -> {
+            assertThat(e.failures()).isEmpty();
+            assertThat(e.reason()).contains(Reason.NOT_ON_THIS_PLATFORM);
+            assertThat(e.getMessage()).contains("not-on-this-platform");
+          });
+    }
+    assertThat(reader.asked).isEmpty();
+  }
+
+  @Test
+  void androidWithoutTheOptInTriesNothingAndWithItTriesTheOsId() {
+    FakeReader reader = new FakeReader();
+
+    assertThatThrownBy(() -> on(Platform.ANDROID, reader).detect())
         .isInstanceOfSatisfying(NoUsableSourceException.class, e ->
-            assertThat(e.failures()).hasSize(5)
-                .allSatisfy(f -> assertThat(f.reason()).isEqualTo(Reason.NOT_ON_THIS_PLATFORM)));
+            assertThat(e.reason()).contains(Reason.NOT_ON_THIS_PLATFORM));
+    assertThat(reader.asked).isEmpty();
+    assertThat(askedOn(Platform.ANDROID, true)).containsExactly(Source.OS_MACHINE_ID);
+  }
+
+  @Test
+  void anErrorThatTriedSourcesCarriesNoWholeErrorReason() {
+    FakeReader reader = new FakeReader();
+
+    assertThatThrownBy(() -> on(Platform.LINUX, reader).detect())
+        .isInstanceOfSatisfying(NoUsableSourceException.class, e ->
+            assertThat(e.reason()).isEmpty());
+  }
+
+  @Test
+  void anInvalidPinFailsBeforeAnyRead() {
+    FakeReader reader = new FakeReader();
+
+    assertThatThrownBy(() -> on(Platform.LINUX, reader).sources(Source.PERMANENT_MAC,
+        Source.PERMANENT_MAC).detect()).isInstanceOf(IllegalArgumentException.class);
+    assertThat(reader.asked).isEmpty();
   }
 
   @Test

@@ -176,7 +176,7 @@ public final class Detector {
       return pinned;
     }
     List<Source> order = new ArrayList<>(defaultOrder(actual));
-    if (allowOsInstallIds && !order.contains(Source.OS_MACHINE_ID)) {
+    if (allowOsInstallIds && actual != Platform.OTHER) {
       order.add(Source.OS_MACHINE_ID);
     }
     return order;
@@ -202,9 +202,8 @@ public final class Detector {
   }
 
   /**
-   * The default order without {@code os-machine-id}, which {@link #order} appends on opt-in. An
-   * unrecognised platform lists every hardware source, so the failure names each one as not
-   * available rather than being empty.
+   * The default order without {@code os-machine-id}, which {@link #order} appends on opt-in. A
+   * platform with no hardware source gets an empty list, and then nothing is tried.
    */
   private static List<Source> defaultOrder(Platform actual) {
     switch (actual) {
@@ -218,8 +217,7 @@ public final class Detector {
       case ANDROID:
         return Collections.emptyList();
       default:
-        return Arrays.asList(Source.SMBIOS_SYSTEM_UUID, Source.SMBIOS_SERIAL,
-            Source.PLATFORM_UUID, Source.BOOT_DISK_SERIAL, Source.PERMANENT_MAC);
+        return Collections.emptyList();
     }
   }
 

@@ -539,11 +539,34 @@ public final class HardwareFingerprintExample {
 }
 ```
 
+**Adopting detection on an installed base.** Nothing here changes a fingerprint that is already
+registered, but sending a *different* value for an already-activated machine makes the server see a
+new machine, take a second seat, and answer `MACHINE_LIMIT_EXCEEDED` on a full license. So:
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with `detect()` output on
+   upgrade; persist the fingerprint you activated with and reuse it.
+2. **Use `detect()` for new activations only.**
+3. **If you must migrate an installed base** (for example to close the cloning hole for machines
+   already in the field), activate the new fingerprint first and delete the old machine after it
+   succeeds, so the license never drops to zero seats. That briefly needs one free seat: raise the
+   overage allowance or release a seat beforehand.
+4. **The SDK never rewrites or silently upgrades a fingerprint, and `detect()` never reads a stored
+   one.** The fingerprint is always your explicit input.
+
+**Behaviour change in this release.** Activating with a plain string fingerprint (the existing
+`CreateMachineOptions.of(String, String)` path) now also sends `metadata.fingerprint =
+{"scheme": "custom"}`, so the server can tell a vendor-chosen fingerprint from a detected one, and
+it refuses, with an `IllegalArgumentException` before any request, metadata of yours that already
+has a top-level `fingerprint` key. The string itself is never put in the metadata. Rename that key
+if you use it.
+
 **Hardware or custom.** Use detection for a desktop or a server that is a machine. Use `Fingerprint`
 with a value you control for anything detection cannot see through: containers, Kubernetes pods
 (use a deployment id), auto-scaled or ephemeral nodes, CI runners, and per-user rather than
 per-machine licensing. `NoUsableSourceException` lists every source tried and why, so a container
-fails loudly instead of quietly taking the host's identity.
+fails loudly instead of quietly taking the host's identity. On a platform with nothing to try (an
+unsupported one, or Android without the opt-in) the list is empty and `reason()` is
+`not-on-this-platform`.
 
 **One source per fingerprint, never a hash of several.** A harmless hardware change then costs a
 seat only if it touches that one source. The result carries `source()` and `strength()`.
@@ -554,7 +577,7 @@ seat only if it touches that one source. The result carries `source()` and `stre
 | `smbios-serial` | hardware | Windows (system serial, then baseboard serial), macOS (`IOPlatformSerialNumber`), Linux (pinned only) | Windows: yes. macOS: yes. Linux: no |
 | `platform-uuid` | hardware | macOS | yes |
 | `boot-disk-serial` | hardware | Linux, Windows | yes, if the disk has a serial. Some virtual disks have none |
-| `permanent-mac` | hardware-weak | Linux, Windows | yes |
+| `permanent-mac` | hardware-weak | Linux, Windows | yes. On Windows, virtual Ethernet adapters (Hyper-V, VMware, TAP) report the same adapter type as a physical NIC and **may be selected** |
 | `os-machine-id` | os-install | Linux `/etc/machine-id`, Windows `MachineGuid` | yes. **Refused unless you opt in** |
 
 Default order, first usable wins: Windows `smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`,

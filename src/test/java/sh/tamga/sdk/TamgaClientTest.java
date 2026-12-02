@@ -291,6 +291,32 @@ class TamgaClientTest {
     assertThat(server.getRequestCount()).isEqualTo(2);
   }
 
+  @Test
+  void activatingWithAStringFingerprintDescribesItAsCustom() throws Exception {
+    enqueueJson(machineBody());
+    enqueueJson(licenseWithMeta("VALID", true));
+
+    client.activateMachine(CreateMachineOptions.of("fp-1", "lic-1")
+        .withMetadata(java.util.Collections.singletonMap("tier", "pro")), null);
+
+    String body = bodyOf(server.takeRequest());
+    assertThat(body).contains("\"tier\":\"pro\"")
+        .contains("\"fingerprint\":{\"scheme\":\"custom\"}");
+    // The string itself is the machine's fingerprint attribute, never part of the metadata.
+    assertThat(body.indexOf("fp-1")).isEqualTo(body.lastIndexOf("fp-1"));
+  }
+
+  @Test
+  void activatingRefusesMetadataThatAlreadyHoldsTheReservedKeyBeforeAnyRequest() {
+    CreateMachineOptions options = CreateMachineOptions.of("fp-1", "lic-1")
+        .withMetadata(java.util.Collections.singletonMap("fingerprint", null));
+
+    assertThatThrownBy(() -> client.activateMachine(options, null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("fingerprint");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
   /**
    * The overage path: creation succeeds and the limit only appears at validation.
    *

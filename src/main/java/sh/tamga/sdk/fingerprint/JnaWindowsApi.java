@@ -47,8 +47,12 @@ final class JnaWindowsApi implements WindowsApi {
   private static final int MAX_ADAPTER_CHAIN = 4096;
   private static final int MAX_RETRIES = 8;
 
-  /** Skip unicast, anycast, multicast and DNS-server lists; the reader needs none of them. */
-  private static final int GAA_FLAGS_SKIP_ADDRESS_LISTS = 0x1 | 0x2 | 0x4 | 0x8;
+  /**
+   * GAA_FLAG_SKIP_ANYCAST, SKIP_MULTICAST and SKIP_DNS_SERVER (0x0E), as the contract fixes it. Not
+   * SKIP_UNICAST and not INCLUDE_ALL_INTERFACES: either one changes which adapters are listed, and
+   * with them which one sorts first.
+   */
+  private static final int GAA_FLAGS_SKIP_ADDRESS_LISTS = 0x2 | 0x4 | 0x8;
 
   private static final int AF_UNSPEC = 0;
 
