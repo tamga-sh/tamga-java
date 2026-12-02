@@ -103,7 +103,7 @@ class DetectorTest {
   }
 
   @Test
-  void aPlatformWithNothingToTryReportsAnEmptyListAndTheReasonOnTheError() {
+  void platformWithNothingToTryReportsEmptyListAndReasonOnTheError() {
     FakeReader reader = new FakeReader();
 
     for (boolean allow : new boolean[] {false, true}) {

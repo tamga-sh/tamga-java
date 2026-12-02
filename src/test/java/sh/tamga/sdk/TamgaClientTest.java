@@ -292,7 +292,7 @@ class TamgaClientTest {
   }
 
   @Test
-  void activatingWithAStringFingerprintDescribesItAsCustom() throws Exception {
+  void activatingWithStringFingerprintDescribesItAsCustom() throws Exception {
     enqueueJson(machineBody());
     enqueueJson(licenseWithMeta("VALID", true));
 
