@@ -232,6 +232,8 @@ class LinuxReaderTest {
 
   @Test
   void fileBelowRegularFileIsAnIoErrorNotMissing() throws IOException {
+    assumeTrue(Platform.current() != Platform.WINDOWS,
+        "ENOTDIR is a POSIX error; the Linux reader is not used on Windows");
     file("etc", "this is a file where a directory should be");
 
     ReadResult result = new LinuxReader(root).read(Source.OS_MACHINE_ID);
