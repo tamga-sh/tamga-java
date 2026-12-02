@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/tamga-sh/tamga-java/compare/v1.6.1...v1.7.0) (2026-12-02)
+
+
+### Features
+
+* **fingerprint:** hardware fingerprint detection (tamga-hw-v1) ([#78](https://github.com/tamga-sh/tamga-java/issues/78)) ([d857eec](https://github.com/tamga-sh/tamga-java/commit/d857eec6f3dc823c0dd2579d740f01a53712fbf3))
+
 ## [1.6.1](https://github.com/tamga-sh/tamga-java/compare/v1.6.0...v1.6.1) (2026-12-01)
 
 
