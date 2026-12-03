@@ -145,7 +145,7 @@ dependencies {
     api("com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.22.4")
     // Instant/OffsetDateTime (de)serialization -- jackson-databind alone does
     // not understand java.time types.
-    api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
+    api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.23.0")
 
     // --- Optional: Windows and macOS hardware-fingerprint readers (D13) ---
     // Loaded reflectively, so nothing here is needed at runtime unless the detector reaches a
