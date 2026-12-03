@@ -142,7 +142,7 @@ dependencies {
     // Optional<T> (de)serialization support for model fields that are
     // genuinely absent-vs-null on the wire (see ecc:java-coding-standards on
     // Optional usage — fields, not method params).
-    api("com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.22.4")
+    api("com.fasterxml.jackson.datatype:jackson-datatype-jdk8:2.23.0")
     // Instant/OffsetDateTime (de)serialization -- jackson-databind alone does
     // not understand java.time types.
     api("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.22.4")
