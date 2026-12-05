@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/tamga-sh/tamga-java/compare/v1.7.0...v1.8.0) (2026-12-05)
+
+
+### Features
+
+* **model:** read the server's fingerprint provenance and rating ([#80](https://github.com/tamga-sh/tamga-java/issues/80)) ([0e6d3ea](https://github.com/tamga-sh/tamga-java/commit/0e6d3ea9ef11aefaa694fba397c8cc4baa1f29b4))
+
 ## [1.7.0](https://github.com/tamga-sh/tamga-java/compare/v1.6.1...v1.7.0) (2026-12-02)
 
 
