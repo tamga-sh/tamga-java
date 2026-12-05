@@ -166,6 +166,49 @@ class FingerprintProvenanceTest {
         .isInstanceOf(NullPointerException.class);
   }
 
+  @Test
+  void machinesDifferingInAnyProvenanceAttributeAreNotEqual() throws Exception {
+    String base = provenance("\"tamga-hw-v1\"", "\"boot-disk-serial\"", "\"HARDWARE\"", false);
+    Machine machine = getMachineWith(base);
+
+    assertThat(getMachineWith(base)).isEqualTo(machine);
+    assertThat(getMachineWith(provenance("\"custom\"", "\"boot-disk-serial\"",
+        "\"HARDWARE\"", false))).isNotEqualTo(machine);
+    assertThat(getMachineWith(provenance("\"tamga-hw-v1\"", "\"permanent-mac\"",
+        "\"HARDWARE\"", false))).isNotEqualTo(machine);
+    assertThat(getMachineWith(provenance("\"tamga-hw-v1\"", "\"boot-disk-serial\"",
+        "\"HARDWARE\"", true))).isNotEqualTo(machine);
+  }
+
+  @Test
+  void strengthEqualityIsByWireValueAndIsKnownCoversEveryConstant() {
+    FingerprintStrength future = FingerprintStrength.of("FUTURE");
+
+    assertThat(future).isEqualTo(future).isEqualTo(FingerprintStrength.of("FUTURE"))
+        .hasSameHashCodeAs(FingerprintStrength.of("FUTURE"))
+        .isNotEqualTo(null)
+        .isNotEqualTo("FUTURE");
+    for (FingerprintStrength known : Arrays.asList(FingerprintStrength.HARDWARE,
+        FingerprintStrength.HARDWARE_WEAK, FingerprintStrength.OS_INSTALL,
+        FingerprintStrength.CUSTOM, FingerprintStrength.UNREPORTED)) {
+      assertThat(known.isKnown()).as(known.wireValue()).isTrue();
+      assertThat(FingerprintStrength.of(known.wireValue())).isSameAs(known);
+    }
+    assertThat(future.isKnown()).isFalse();
+  }
+
+  @Test
+  void aNullEntryInTheStrengthListIsSkippedRatherThanSentOrThrown() throws Exception {
+    enqueueJson("{\"data\":[]}");
+
+    client.listMachines(MachineListOptions.defaults().fingerprintStrengths(
+        Arrays.asList(null, FingerprintStrength.CUSTOM)));
+
+    assertThat(server.takeRequest().getTarget())
+        .contains("filter%5Bfingerprint_strength%5D=CUSTOM")
+        .doesNotContain("null");
+  }
+
   // ---------------------------------------------------------------- policy
 
   @Test
