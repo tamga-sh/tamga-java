@@ -198,7 +198,7 @@ class FingerprintProvenanceTest {
   }
 
   @Test
-  void aNullEntryInTheStrengthListIsSkippedRatherThanSentOrThrown() throws Exception {
+  void nullEntryInTheStrengthListIsSkippedRatherThanSentOrThrown() throws Exception {
     enqueueJson("{\"data\":[]}");
 
     client.listMachines(MachineListOptions.defaults().fingerprintStrengths(
