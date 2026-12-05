@@ -38,6 +38,10 @@ public final class Machine {
   private final String ownerId;
   private final String groupId;
   private final String environmentId;
+  private final String fingerprintScheme;
+  private final String fingerprintSource;
+  private final FingerprintStrength fingerprintStrength;
+  private final boolean fingerprintBelowMinimum;
 
   Machine(String id, String fingerprint, String name, String platform,
       HeartbeatStatus heartbeatStatus, Instant lastHeartbeatAt, Instant lastCheckOutAt,
@@ -62,6 +66,19 @@ public final class Machine {
       Map<String, Object> metadata, String ip, String hostname, Integer cores, Long memory,
       Long disk, Instant nextHeartbeatAt, Instant created, Instant updated, String licenseId,
       String policyId, String ownerId, String groupId, String environmentId) {
+    this(id, fingerprint, name, platform, heartbeatStatus, lastHeartbeatAt, lastCheckOutAt,
+        metadata, ip, hostname, cores, memory, disk, nextHeartbeatAt, created, updated, licenseId,
+        policyId, ownerId, groupId, environmentId, null, null, null, false);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  Machine(String id, String fingerprint, String name, String platform,
+      HeartbeatStatus heartbeatStatus, Instant lastHeartbeatAt, Instant lastCheckOutAt,
+      Map<String, Object> metadata, String ip, String hostname, Integer cores, Long memory,
+      Long disk, Instant nextHeartbeatAt, Instant created, Instant updated, String licenseId,
+      String policyId, String ownerId, String groupId, String environmentId,
+      String fingerprintScheme, String fingerprintSource, FingerprintStrength fingerprintStrength,
+      boolean fingerprintBelowMinimum) {
     this.id = id;
     this.fingerprint = fingerprint;
     this.name = name;
@@ -83,6 +100,11 @@ public final class Machine {
     this.ownerId = ownerId;
     this.groupId = groupId;
     this.environmentId = environmentId;
+    this.fingerprintScheme = fingerprintScheme;
+    this.fingerprintSource = fingerprintSource;
+    this.fingerprintStrength =
+        fingerprintStrength == null ? FingerprintStrength.UNREPORTED : fingerprintStrength;
+    this.fingerprintBelowMinimum = fingerprintBelowMinimum;
   }
 
   /**
@@ -115,7 +137,59 @@ public final class Machine {
         WireNodes.text(attrs, "policy_id"),
         WireNodes.text(attrs, "owner_id"),
         WireNodes.text(attrs, "group_id"),
-        WireNodes.text(attrs, "environment_id"));
+        WireNodes.text(attrs, "environment_id"),
+        WireNodes.text(attrs, "fingerprint_scheme"),
+        WireNodes.text(attrs, "fingerprint_source"),
+        WireNodes.fingerprintStrength(attrs, "fingerprint_strength"),
+        WireNodes.bool(attrs, "fingerprint_below_minimum"));
+  }
+
+  /**
+   * Returns how the fingerprint was derived: {@code "tamga-hw-v1"} for a hardware fingerprint from
+   * {@code HardwareFingerprints}, {@code "custom"} for one the vendor chose, or {@code null} when
+   * the activation reported nothing.
+   *
+   * <p>A self-description the client made, not something the server verified. {@code null} too on
+   * a response from a server that predates it, and in a {@code .machine} file issued before it.
+   */
+  public String fingerprintScheme() {
+    return fingerprintScheme;
+  }
+
+  /**
+   * Returns which hardware source produced the fingerprint ({@code "boot-disk-serial"},
+   * {@code "smbios-system-uuid"}, {@code "permanent-mac"}, ...), when the scheme is
+   * {@code tamga-hw-v1} and the label is one the server knows; {@code null} otherwise. Compare with
+   * {@link sh.tamga.sdk.fingerprint.Source#label()}.
+   */
+  public String fingerprintSource() {
+    return fingerprintSource;
+  }
+
+  /**
+   * Returns how far the fingerprint can be trusted to identify the hardware, as the server rates
+   * it. The server derives this from {@link #fingerprintSource()} and never from what the client
+   * claims in {@code metadata.fingerprint}, so a patched client cannot talk its way up.
+   *
+   * <p>Never {@code null}: {@link FingerprintStrength#UNREPORTED} on a machine created before the
+   * server tracked provenance, on a response from an older server, and in a {@code .machine} file
+   * issued before it.
+   */
+  public FingerprintStrength fingerprintStrength() {
+    return fingerprintStrength;
+  }
+
+  /**
+   * Returns {@code true} when {@link #fingerprintStrength()} ranks below the machine's policy's
+   * {@link Policy#fingerprintMinStrength()} <em>as it is now</em>, so editing the policy re-flags
+   * machines created under the old minimum. Always {@code false} when the policy sets none, and
+   * when the response does not carry it.
+   *
+   * <p>A flag only: the server never refuses an activation over it. In a signed {@code .machine}
+   * file it is the verdict at the moment of checkout, not a live one.
+   */
+  public boolean fingerprintBelowMinimum() {
+    return fingerprintBelowMinimum;
   }
 
   /** Returns the id of the license this machine is registered against, or {@code null}. */
@@ -335,12 +409,17 @@ public final class Machine {
         && Objects.equals(lastCheckOutAt, machine.lastCheckOutAt)
         && Objects.equals(metadata, machine.metadata)
         && Objects.equals(licenseId, machine.licenseId)
-        && Objects.equals(policyId, machine.policyId);
+        && Objects.equals(policyId, machine.policyId)
+        && Objects.equals(fingerprintScheme, machine.fingerprintScheme)
+        && Objects.equals(fingerprintSource, machine.fingerprintSource)
+        && fingerprintStrength.equals(machine.fingerprintStrength)
+        && fingerprintBelowMinimum == machine.fingerprintBelowMinimum;
   }
 
   @Override
   public int hashCode() {
     return Objects.hash(id, fingerprint, name, platform, heartbeatStatus, lastHeartbeatAt,
-        lastCheckOutAt, metadata, licenseId, policyId);
+        lastCheckOutAt, metadata, licenseId, policyId, fingerprintScheme, fingerprintSource,
+        fingerprintStrength, fingerprintBelowMinimum);
   }
 }

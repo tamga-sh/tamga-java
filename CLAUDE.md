@@ -597,8 +597,9 @@ source doc for the full set, including analytics/EE items that don't touch this 
   casings**: `number`, `size` and `total` are bare, `total_pages` is renamed to `totalPages`
   (`shared/list_query.rs`), so a decoder assuming one convention reads three fields and silently
   misses the fourth.
-- **There is no fingerprint filter on the machine collection.** The accepted filters are
-  `filter[license]`, `filter[owner]`, `filter[group]`, `filter[platform]` and the free-text
+- **There is no filter on the fingerprint itself on the machine collection.** The accepted filters are
+  `filter[license]`, `filter[owner]`, `filter[group]`, `filter[platform]`,
+  `filter[fingerprint_strength]` (the server's rating, below) and the free-text
   `filter[q]` — and `filter[q]` is a case-insensitive `ILIKE %term%` across `m.name`,
   `m.hostname` **and** `m.fingerprint`. So it narrows, it does not identify:
   `findMachineByFingerprint` sends it and then compares `fingerprint` exactly on the rows that
@@ -672,6 +673,21 @@ is a separate class that ends in the same `Fingerprint` compute with the `tamga-
   `allowOsInstallIds(true)`, an empty pin, and a repeated pin are `IllegalArgumentException`s.
 - **The `fingerprint` metadata key is reserved.** `FingerprintMetadata.merge` refuses a caller's own;
   `activateMachine` describes a string fingerprint as `{"scheme": "custom"}` before any request.
+- **The server rates the fingerprint; the SDK only reads the rating** (tamga-api 0.5.2). `Machine`
+  carries `fingerprintScheme()`, `fingerprintSource()`, `fingerprintStrength()` and
+  `fingerprintBelowMinimum()`; `Policy.fingerprintMinStrength()`; and
+  `MachineListOptions.fingerprintStrengths(List)` sends ONE comma-separated
+  `filter[fingerprint_strength]` (empty or null sends nothing). `model.FingerprintStrength` is the
+  **server's** upper-case spelling (`HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM`,
+  `UNREPORTED`), a final class and not an enum so an unknown level keeps its string
+  (`isKnown()` false); it is not `fingerprint.Strength`, the lower-case label this SDK *claims* in
+  `metadata.fingerprint` (the server ignores that claim). Absent attributes (older server, a
+  `.machine` issued before it) decode to `UNREPORTED` / `null` / `false`; the policy minimum is
+  `null` when absent. No ordering on purpose: `fingerprintBelowMinimum()` is the server's verdict
+  against the policy's *current* minimum and only flags. The `.machine` signature covers the `enc`
+  string bytes and the proof is rebuilt from account/machine/fingerprint/dataset, neither from a
+  re-serialised `Machine`, so adding fields cannot change what verifies. `Machine` is a class with
+  package-private constructors, so the new members are additive (no `record` involved).
 
 ## Offline binding and response signing (2026-11 hardening)
 

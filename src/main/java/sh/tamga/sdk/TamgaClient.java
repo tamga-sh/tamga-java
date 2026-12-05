@@ -549,7 +549,8 @@ public final class TamgaClient {
    * full?" guess the keyset listings force. {@link #listComponents} and
    * {@link #listMachineProcesses} are keyset and return {@link Page}; do not interchange them.
    *
-   * <p><b>The filters do not include a fingerprint.</b> {@code filter[q]} is a substring match
+   * <p><b>The filters do not include the fingerprint itself</b> (only its server-rated strength,
+   * {@link MachineListOptions#fingerprintStrengths}). {@code filter[q]} is a substring match
    * across name, hostname and fingerprint, which narrows a search but never identifies one machine
    * -- use {@link #findMachineByFingerprint} when an exact match is what is wanted.
    */

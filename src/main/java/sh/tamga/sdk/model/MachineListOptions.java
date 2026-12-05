@@ -16,9 +16,11 @@ import java.util.Map;
  * report no metadata at all. Sharing one options type would let a cursor be sent to a route that
  * ignores it, which is exactly the mistake the entitlements listing already cost this fleet once.
  *
- * <p><b>There is no fingerprint filter.</b> The server accepts {@code filter[license]},
- * {@code filter[owner]}, {@code filter[group]}, {@code filter[platform]} and the free-text
- * {@code filter[q]}, and nothing else. {@code filter[q]} is a case-insensitive <em>substring</em>
+ * <p><b>There is no filter on the fingerprint itself.</b> The server accepts
+ * {@code filter[license]}, {@code filter[owner]}, {@code filter[group]}, {@code filter[platform]},
+ * {@code filter[fingerprint_strength]} (see {@link #fingerprintStrengths}, which selects by how the
+ * server <em>rated</em> the fingerprint, not by its value) and the free-text {@code filter[q]},
+ * and nothing else. {@code filter[q]} is a case-insensitive <em>substring</em>
  * match across {@code name}, {@code hostname} <b>and</b> {@code fingerprint}, so a fingerprint
  * narrows the result but does not select it: a caller looking for one exact machine must compare
  * {@link Machine#fingerprint()} itself on the rows that come back. See
@@ -61,24 +63,27 @@ public final class MachineListOptions {
   private final String search;
   private final List<String> licenseIds;
   private final List<String> platforms;
+  private final List<FingerprintStrength> fingerprintStrengths;
   private final String sort;
   private final boolean descending;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   private MachineListOptions(int pageNumber, int pageSize, String search, List<String> licenseIds,
-      List<String> platforms, String sort, boolean descending) {
+      List<String> platforms, List<FingerprintStrength> fingerprintStrengths, String sort,
+      boolean descending) {
     this.pageNumber = pageNumber;
     this.pageSize = pageSize;
     this.search = search;
     this.licenseIds = licenseIds;
     this.platforms = platforms;
+    this.fingerprintStrengths = fingerprintStrengths;
     this.sort = sort;
     this.descending = descending;
   }
 
   /** Returns options for the first page at the client's default size. */
   public static MachineListOptions defaults() {
-    return new MachineListOptions(0, 0, null, null, null, null, false);
+    return new MachineListOptions(0, 0, null, null, null, null, null, false);
   }
 
   /**
@@ -91,7 +96,8 @@ public final class MachineListOptions {
    * {@link #licenseIds} or {@link #search} filter, not a bigger page number.
    */
   public MachineListOptions page(int value) {
-    return new MachineListOptions(value, pageSize, search, licenseIds, platforms, sort, descending);
+    return new MachineListOptions(value, pageSize, search, licenseIds, platforms,
+        fingerprintStrengths, sort, descending);
   }
 
   /**
@@ -99,8 +105,8 @@ public final class MachineListOptions {
    * server clamps anything above {@value #MAX_PAGE_SIZE} down to it.
    */
   public MachineListOptions size(int value) {
-    return new MachineListOptions(pageNumber, value, search, licenseIds, platforms, sort,
-        descending);
+    return new MachineListOptions(pageNumber, value, search, licenseIds, platforms,
+        fingerprintStrengths, sort, descending);
   }
 
   /**
@@ -111,14 +117,14 @@ public final class MachineListOptions {
    * characters.
    */
   public MachineListOptions search(String value) {
-    return new MachineListOptions(pageNumber, pageSize, value, licenseIds, platforms, sort,
-        descending);
+    return new MachineListOptions(pageNumber, pageSize, value, licenseIds, platforms,
+        fingerprintStrengths, sort, descending);
   }
 
   /** Returns a copy restricted to the given license ids ({@code filter[license]}). */
   public MachineListOptions licenseIds(List<String> values) {
-    return new MachineListOptions(pageNumber, pageSize, search, copyOf(values), platforms, sort,
-        descending);
+    return new MachineListOptions(pageNumber, pageSize, search, copyOf(values), platforms,
+        fingerprintStrengths, sort, descending);
   }
 
   /** Returns a copy restricted to a single license id, the common case of {@link #licenseIds}. */
@@ -128,8 +134,24 @@ public final class MachineListOptions {
 
   /** Returns a copy restricted to the given platform strings ({@code filter[platform]}). */
   public MachineListOptions platforms(List<String> values) {
-    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, copyOf(values), sort,
-        descending);
+    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, copyOf(values),
+        fingerprintStrengths, sort, descending);
+  }
+
+  /**
+   * Returns a copy keeping only machines whose fingerprint the server rates as one of the given
+   * levels ({@code filter[fingerprint_strength]}, sent as one comma-separated value). {@code null}
+   * or an empty list sends no filter.
+   *
+   * <p>To find the weak ones, ask for {@link FingerprintStrength#HARDWARE_WEAK},
+   * {@link FingerprintStrength#OS_INSTALL}, {@link FingerprintStrength#CUSTOM} and
+   * {@link FingerprintStrength#UNREPORTED} rather than reading
+   * {@link Machine#fingerprintBelowMinimum()} off every page: that flag follows each machine's
+   * policy, this filter does not.
+   */
+  public MachineListOptions fingerprintStrengths(List<FingerprintStrength> values) {
+    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, platforms,
+        values == null ? null : new ArrayList<>(values), sort, descending);
   }
 
   /**
@@ -141,13 +163,14 @@ public final class MachineListOptions {
    * error rather than being silently dropped.
    */
   public MachineListOptions sort(String value) {
-    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, platforms, value,
-        descending);
+    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, platforms,
+        fingerprintStrengths, value, descending);
   }
 
   /** Returns a copy sorting descending rather than ascending. */
   public MachineListOptions descending(boolean value) {
-    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, platforms, sort, value);
+    return new MachineListOptions(pageNumber, pageSize, search, licenseIds, platforms,
+        fingerprintStrengths, sort, value);
   }
 
   /** Returns the requested 1-based page number, or {@code 0} to accept the first page. */
@@ -175,6 +198,7 @@ public final class MachineListOptions {
     }
     putCsv(query, "filter[license]", licenseIds);
     putCsv(query, "filter[platform]", platforms);
+    putCsv(query, "filter[fingerprint_strength]", wireValues(fingerprintStrengths));
     if (sort != null && !sort.isEmpty()) {
       // The server reads a leading '-' as descending and lets it override `order`, so one
       // parameter carries both rather than two that can contradict each other.
@@ -202,6 +226,19 @@ public final class MachineListOptions {
     if (joined.length() > 0) {
       query.put(key, joined.toString());
     }
+  }
+
+  private static List<String> wireValues(List<FingerprintStrength> strengths) {
+    if (strengths == null) {
+      return null;
+    }
+    List<String> values = new ArrayList<>(strengths.size());
+    for (FingerprintStrength strength : strengths) {
+      if (strength != null) {
+        values.add(strength.wireValue());
+      }
+    }
+    return values;
   }
 
   private static List<String> copyOf(List<String> values) {

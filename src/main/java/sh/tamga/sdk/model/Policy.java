@@ -45,6 +45,7 @@ public final class Policy {
   private final Integer maxCores;
   private final Integer maxProcesses;
   private final Integer maxUsers;
+  private final FingerprintStrength fingerprintMinStrength;
   private final Long duration;
   private final Integer heartbeatDuration;
   private final Integer checkInIntervalCount;
@@ -77,6 +78,7 @@ public final class Policy {
     this.maxCores = WireNodes.integer(attrs, "max_cores");
     this.maxProcesses = WireNodes.integer(attrs, "max_processes");
     this.maxUsers = WireNodes.integer(attrs, "max_users");
+    this.fingerprintMinStrength = WireNodes.fingerprintStrength(attrs, "fingerprint_min_strength");
     this.duration = WireNodes.longValue(attrs, "duration");
     this.heartbeatDuration = WireNodes.integer(attrs, "heartbeat_duration");
     this.checkInIntervalCount = WireNodes.integer(attrs, "check_in_interval_count");
@@ -149,6 +151,23 @@ public final class Policy {
   /** Returns the user limit, or {@code null} when unlimited. */
   public Integer maxUsers() {
     return maxUsers;
+  }
+
+  /**
+   * Returns the weakest machine fingerprint this policy's vendor wants to see, or {@code null}
+   * (the default) for no minimum, including on a response from a server that predates it.
+   *
+   * <p>The server stores only {@code HARDWARE}, {@code HARDWARE_WEAK} or {@code OS_INSTALL} here;
+   * a minimum of {@code CUSTOM} or {@code UNREPORTED} would flag nothing. A level this SDK does not
+   * know is returned as a {@link FingerprintStrength} with {@link FingerprintStrength#isKnown()}
+   * {@code false}.
+   *
+   * <p><b>Warn-only.</b> A machine below it is still activated and still validates; it is flagged
+   * by {@link Machine#fingerprintBelowMinimum()} and by a {@code machine.fingerprint.weak} webhook
+   * raised at activation.
+   */
+  public FingerprintStrength fingerprintMinStrength() {
+    return fingerprintMinStrength;
   }
 
   /** Returns the license duration in seconds, or {@code null} when perpetual. */

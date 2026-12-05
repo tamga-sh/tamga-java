@@ -648,8 +648,8 @@ app-signing key rather than per device: opt in with `.allowOsInstallIds(true)` a
 application context with `.androidContext(context)`, or use `Fingerprint` with an id of your own.
 
 **What this protects.** Casual imaging and cloning, and honest integration mistakes. It does not stop
-a patched client from sending any string: the `source` and `strength` it reports are advisory until
-the server can verify them.
+a patched client from sending any string: the `source` and `strength` it reports are advisory, and
+the server's own rating (below) comes from the source label alone, which it cannot verify either.
 
 To see what a machine reports, run the conformance program, which prints only
 `<fingerprint hex> <source label>`:
@@ -657,6 +657,69 @@ To see what a machine reports, run the conformance program, which prints only
 ```sh
 ./gradlew -q fingerprintExample --args="<your-account-uuid>"
 ```
+
+### Reading how the server rated a fingerprint
+
+The server records the descriptor above on the machine and rates it **itself**, from the source
+label alone, so a patched client cannot talk its way up. Read the rating back:
+
+```java
+import java.util.Arrays;
+import java.util.List;
+import sh.tamga.sdk.TamgaClient;
+import sh.tamga.sdk.model.FingerprintStrength;
+import sh.tamga.sdk.model.Machine;
+import sh.tamga.sdk.model.MachineListOptions;
+import sh.tamga.sdk.model.Policy;
+
+/** The README's fingerprint-rating example, kept compiling. */
+public final class FingerprintRatingExample {
+
+  private FingerprintRatingExample() {
+  }
+
+  /** Reads back how the server rated one machine; warn-only, so the machine still validates. */
+  static String describe(TamgaClient client, String machineId) {
+    Machine machine = client.getMachine(machineId);
+    String rating = machine.fingerprintStrength().wireValue();
+    if (machine.fingerprintBelowMinimum()) {
+      // The policy asked for a stronger fingerprint than this machine has.
+      rating += " (below the policy minimum)";
+    }
+    // fingerprintScheme() and fingerprintSource() are null when nothing was reported.
+    return machine.fingerprintScheme() + " " + machine.fingerprintSource() + " " + rating;
+  }
+
+  /** The weakest fingerprint a policy accepts, or null when it sets no minimum. */
+  static FingerprintStrength minimum(TamgaClient client, String licenseId) {
+    Policy policy = client.getLicensePolicy(licenseId);
+    return policy.fingerprintMinStrength();
+  }
+
+  /** The weak machines of one license, whatever their policy says. */
+  static List<Machine> weakMachines(TamgaClient client, String licenseId) {
+    return client.listMachines(MachineListOptions.defaults()
+        .licenseId(licenseId)
+        .fingerprintStrengths(Arrays.asList(
+            FingerprintStrength.HARDWARE_WEAK,
+            FingerprintStrength.OS_INSTALL,
+            FingerprintStrength.CUSTOM,
+            FingerprintStrength.UNREPORTED)))
+        .items();
+  }
+}
+```
+
+`FingerprintStrength` has the constants `HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM` and
+`UNREPORTED`, and keeps the string of any other level a newer server adds
+(`isKnown()` is `false`, `wireValue()` is the original text), so such a level never makes a machine
+or policy undecodable. There is no ordering: `Machine.fingerprintBelowMinimum()` is the server's
+verdict against the policy's *current* minimum (`Policy.fingerprintMinStrength()`, `null` = no
+minimum), and it only flags; an activation is never refused over it. Machines created before the
+server tracked this, and every response from an older server, read as `UNREPORTED` with a `null`
+scheme and source. A signed `.machine` file carries the same four attributes when the server that
+issued it knew them. This is the server's `FingerprintStrength`, not the lower-case
+`sh.tamga.sdk.fingerprint.Strength` this SDK claims in `metadata.fingerprint`.
 
 ## Offline verification
 
@@ -1088,8 +1151,10 @@ boundaries, not oversights.
   size and returns `OffsetPage`, whose `hasNextPage()` is the server's own answer. `listComponents`
   and `listMachineProcesses` are keyset and return `Page`, where the cursor is synthesized from a
   full page. They are not interchangeable.
-- **There is no fingerprint filter on the machine collection.** The free-text filter is a substring
-  match across name, hostname *and* fingerprint, so it narrows but never identifies.
+- **There is no filter on the fingerprint itself on the machine collection.** The only fingerprint
+  filter selects by the server's rating (`MachineListOptions.fingerprintStrengths`). The free-text
+  filter is a substring match across name, hostname *and* fingerprint, so it narrows but never
+  identifies.
   `findMachineByFingerprint` sends it and then compares the fingerprint exactly on the rows that
   come back; a machine merely containing the fingerprint in its hostname is not a match.
 - **Re-activation is opt-in, and scoped to the license.** A stable fingerprint means an application
