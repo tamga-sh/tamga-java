@@ -63,6 +63,15 @@ final class WireNodes {
     return node == null || node.isNull() || !node.isBoolean() ? null : node.asBoolean();
   }
 
+  /**
+   * Reads a server-rated fingerprint strength; {@code null} when absent or JSON null, so the
+   * caller picks the default. Any other string, including an unknown level, is kept verbatim.
+   */
+  static FingerprintStrength fingerprintStrength(JsonNode parent, String field) {
+    String raw = text(parent, field);
+    return raw == null ? null : FingerprintStrength.of(raw);
+  }
+
   static boolean bool(JsonNode parent, String field) {
     JsonNode node = parent == null ? null : parent.get(field);
     return node != null && node.asBoolean(false);
