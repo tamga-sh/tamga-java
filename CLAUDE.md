@@ -13,12 +13,13 @@ endpoint, and enum value comes from it — is the Tamga API protocol specificati
 throughout this file by that name. It is maintained privately and is not linkable from public
 documentation.
 
-**Current state: complete.** `crypto/` (Ed25519, AES-256-GCM, HKDF-SHA256, ECDSA-P256, RSA
-PKCS1/PSS), `checkout/` (`LicenseFile`, `MachineFile`), `proof/` (`OfflineProof` +
-`CanonicalJson`), and the HTTP surface (`TamgaClient`'s 31 endpoint methods, `Transport`,
+**Current state: complete.** `crypto/` (AES-256-GCM, HKDF-SHA256, ML-DSA-87),
+`checkout/` (`LicenseFile`, `MachineFile`), `proof/` (`OfflineProofV3`), and the HTTP surface (`TamgaClient`'s 31 endpoint methods, `Transport`,
 `AuthTransport`'s seven forms, the JSON:API error model, the entitlement cache, both heartbeat
 schedulers, and the full `Policy`/`ValidationCode` types) are all implemented and tested — 478
-tests, ~97.7% instruction coverage against an 80% gate.
+tests, instruction coverage well above the 80% gate. ML-DSA-87 (FIPS 204, pure, with a context
+string per format) is the only asymmetric signature this SDK verifies (Tamga API 0.6.0 and newer;
+see "ML-DSA-87 wire contract" below).
 
 The normative description of the network surface is
 `../docs/api-client-contract.md`, derived from `tamga-go`. Behavioural changes to
@@ -28,19 +29,63 @@ The normative description of the network surface is
 
 Every cryptographic operation is implemented natively in Java, in `sh.tamga.sdk.crypto`:
 
-1. Ed25519 verify (license checkout signature check) — BouncyCastle's lightweight API
-   (`Ed25519Signer`/`Ed25519PublicKeyParameters`), not registered as a JCA `Provider`.
+1. ML-DSA-87 verify (every signed format: `.lic`, `.machine`, offline proof v3, signed
+   validation responses) — `crypto.MlDsa87`, over BouncyCastle's lightweight `MLDSASigner` with
+   `ParametersWithContext` (`org.bouncycastle:bcprov-jdk18on`, Java 8+, never registered as a JCA
+   provider). The JDK's own ML-DSA (JDK 24+) has no public API for a FIPS 204 context string
+   (JDK-8351351 keeps it internal), and every Tamga signature has one, so the JDK provider cannot
+   verify them; that is the only reason for the dependency, and why the Java 11 floor stands.
 2. AES-256-GCM open/seal (license/machine file decrypt) — `javax.crypto.Cipher`, JDK built-in.
 3. HKDF-SHA256 derive (BOTH license-file and machine-file decrypt key derivation, with different
    salt/`info` per format) — hand-rolled RFC 5869 over `javax.crypto.Mac`, JDK built-in.
-4. ECDSA-P256 verify and RSA PKCS1/PSS verify (machine checkout + offline proof) —
-   `java.security.Signature`/`KeyFactory`, JDK built-in.
 
 **Everything else is hand-rolled, idiomatic Java, unchanged from before this pivot.** HTTP
-transport is built directly on OkHttp — never used for crypto. If you find yourself importing
-`org.bouncycastle.*` from outside `sh.tamga.sdk.crypto`, or importing `sh.tamga.sdk.crypto` from
-outside `crypto/`, `checkout/`, or `proof/`, stop — those are the only packages allowed to touch
-either.
+transport is built directly on OkHttp — never used for crypto. If you find yourself
+importing `org.bouncycastle` from outside `sh.tamga.sdk.crypto` (tests excepted, for signing
+fixtures), or importing `sh.tamga.sdk.crypto` from outside `crypto/`, `checkout/`, or `proof/`,
+stop — those are the only packages allowed to touch either.
+
+### ML-DSA-87 wire contract
+
+Set by the shared brief for the ML-DSA migration (tamga-api `docs/sdk.md`, Cryptography policy);
+the server vectors in `src/test/resources/vectors` (see `PROVENANCE.md` there) are the evidence,
+never this repo's own output.
+
+- Contexts (ASCII, no terminator), `MlDsa87.Context`: licence file `tamga/license-file/v1`,
+  machine file `tamga/machine-file/v1`, offline proof `tamga/offline-proof/v3`, validation
+  response `tamga/validation-response/v1`. **The caller's API picks the context, never the
+  input**: `LicenseFile` always uses the licence-file context, `MachineFile` the machine-file one.
+  A certificate's `BEGIN` label is outside the signed bytes and attacker-controlled, so it is only
+  ever *required* to match (`PemEnvelope.strip`), never mapped to a context — a verifier that
+  mapped label → context would accept a genuine machine file in a "verify licence file" call. The
+  library encodes the context (`0x00 ‖ len ‖ ctx ‖ M`); never emulate it by prepending. The enum
+  makes the empty context unrepresentable. Cross-kind and `wrong_context` tests pin all of this.
+- Public key: `SubjectPublicKeyInfo` DER, standard base64, exactly 2614 bytes = the fixed 22-byte
+  prefix `30820a32300b060960864801650304031303820a2100` + the 2592-byte raw key
+  (`MlDsa87.isValidPublicKey`). Account attribute `mlDsa87PublicKey`; key set
+  `attributes.publicKey` with `algorithm: "ml_dsa_87"`.
+- Signature: exactly 4627 bytes; any other length is `false` before BouncyCastle runs.
+- `kid`: first 8 bytes of SHA-384 over the SPKI **DER bytes** (not the base64 string), lower-case
+  hex, 16 characters (`MlDsa87.keyId`).
+- File `alg`: exactly `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87` (`checkout/OfflineFileAlg`,
+  exact equality); anything else is `UnsupportedAlgorithmException`, never a fallback. `alg` is
+  not signed and the context does not cover it, so it is pinned, never trusted.
+- Offline proof: `v3.<payload>.<signature>` from `meta.proof`; the signature (4627 bytes,
+  base64url without padding) covers the ASCII bytes of the middle segment and is verified before
+  decoding. `meta.proof_v2`, `v2.` and `v1x0.` are gone.
+- Signed responses: request header `Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="..."`;
+  a signed 2xx body is `{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}`
+  — no signature headers exist. Strict parse (Jackson `STRICT_DUPLICATE_DETECTION` +
+  `FAIL_ON_TRAILING_TOKENS`, exact member sets, padded standard base64 checked by hand), full-match
+  `[0-9]` regexes with `alg="ml-dsa-87"`, `sha-512` digests, the `keyid` key **only** (no fallback
+  to other keys), then the 60 s `created`/`ts` check; the decoded `body` is what gets returned.
+- `GET .../signing-keys` publishes only `algorithm: "ml_dsa_87"`; a row of any other algorithm is
+  skipped and reported through `SigningKeySet.skippedKeyIds()`.
+- `LicenseScheme`: `ML_DSA_87_SIGN` or null/empty (the same); every other string is `UNKNOWN`,
+  which `MachineFile` refuses with `SchemeNotSupportedException`. Reading never throws, and an
+  unknown value is never read as the default or as "unsigned".
+- ML-DSA signing is randomised (hedged), so the vectors are verify-only: never assert that a
+  signature this repo produces equals a committed one.
 
 ### Why native, not bound to tamga-c
 
@@ -58,10 +103,11 @@ rigor the audit was checking for in the first place.
 That mitigation paid off directly here: **empirically confirmed** (via a real compiled/executed
 probe, not assumed) that `KeyFactory.getInstance("EC").generatePublic(...)` does not validate a
 parsed X.509 `SubjectPublicKeyInfo`'s declared curve OID — the exact same curve-confusion gap
-class, this time inside the JDK's own `java.security` package. `Ecdsa.verify` closes this with an
-explicit post-parse comparison of the parsed key's `ECParameterSpec` against P-256's canonical
-parameters (curve/generator/order/cofactor individually — `ECParameterSpec` itself does not
-override `equals()`, confirmed empirically). See `Ecdsa.java`'s Javadoc for the full writeup.
+class, this time inside the JDK's own `java.security` package. The ECDSA verifier closed this with an
+explicit post-parse comparison of the parsed key's curve parameters. That EC verifier is gone with
+the ML-DSA migration, but the discipline carries over: `MlDsa87` accepts only the exact 2614-byte
+`id-ml-dsa-87` SPKI and an exact-length signature before any verification math, and takes the
+FIPS 204 context from the caller's API rather than from anything in the input.
 
 A second, independent finding from the same discipline: Java's `String.compareTo()` genuinely
 diverges from UTF-8 byte order for the same class of adversarial pair that broke tamga-js's
@@ -92,11 +138,11 @@ tamga-java/
 │   │       ├── model/                      # License, Machine, Component, Process, Entitlement,
 │   │       │                               #   Policy, Scope, ValidationCode/Meta, Page,
 │   │       │                               #   CanonicalJson, TamgaJsonMapper
-│   │       ├── crypto/                     # Ed25519, AesGcm, Hkdf, Ecdsa, Rsa
+│   │       ├── crypto/                     # AesGcm, Hkdf, MlDsa87 (BouncyCastle, with context)
 │   │       ├── checkout/                   # LicenseFile, MachineFile — PEM parse/verify/decrypt
 │   │       ├── fingerprint/                # hardware fingerprint detection (tamga-hw-v1); see
 │   │       │                               #   "Hardware fingerprint detection" below
-│   │       ├── proof/                      # OfflineProof — RSA-2048 PKCS#1v1.5, exact-order payload
+│   │       ├── proof/                      # OfflineProofV3 — ML-DSA-87, v3.<payload>.<sig>
 │   │       └── error/                      # TamgaCheckoutException, TamgaApiException + 13 typed
 │   │                                       #   subclasses, TamgaTransportException
 │   └── test/java/sh/tamga/sdk/             # JUnit 5 + AssertJ, mirrors src/main package-for-package
@@ -479,29 +525,26 @@ source doc for the full set, including analytics/EE items that don't touch this 
   The pre-v2 license-file transform (raw license-key bytes zero-padded/truncated to 32) is
   **removed, not deprecated** — its class is gone, so no caller can reach it. See `HkdfTest`'s
   explicit regression that the two derivations never collide.
-- **Offline license files must be format v2.** `alg` must be exactly `base64+ed25519+v2` or
-  `aes-256-gcm+ed25519+v2`; the signed payload must carry `meta` claims (`iat`/`exp`/`jti`/`kid`);
+- **Offline license files carry signed claims, and `alg` is matched exactly.** `alg` must be
+  `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`; the signed payload must carry `meta` claims (`iat`/`exp`/`jti`/`kid`);
   `exp` is enforced with a 60s clock-skew tolerance. v1 files are rejected outright with no
-  fallback path — a real behavioral break for callers holding v1-issued `.lic` files. See
+  fallback path — a real behavioral break for callers holding files issued before API 0.6.0. See
   `LicenseFile.verifyWithClaims`, `License.parseResourcePayloadWithClaims`, and `LicenseFileClaims`.
-- **The license-checkout Ed25519 signature covers the base64 *string bytes* of `enc`, not its
+- **The license-checkout ML-DSA-87 signature covers the base64 *string bytes* of `enc`, not its
   decoded bytes.** This is the single most common implementation bug across every Tamga SDK. See
   the `CRITICAL:` note in `checkout/LicenseFile.java`'s Javadoc and the call site in `verify`, and
   `LicenseFileTest`'s dedicated regression signing the decoded bytes to confirm it fails.
-- **Offline machine files must be format v2 as well, and they DO carry signed claims.** Earlier
-  revisions of this file and of the SDK stated the opposite; both were wrong, and the consequence
-  was that a checked-out machine verified forever. `alg` is `<encoding>+<signing-suffix>+v2`
-  (`base64`/`aes-256-gcm` × `ed25519`/`ecdsa-p256`/`rsa-sha256`/`rsa-pss-sha256`), parsed
-  structurally by `checkout/MachineFileAlg` — split the encoding at the FIRST `+` and the version
-  at the LAST, because both halves contain hyphens. A substring `contains()` test is not a parse:
-  it accepts `base64+ed25519+v3` and `xbase64+ed25519+v2junk` too, which is how this SDK "passed"
-  the v2 gate without ever checking for it. The signed payload carries the same
-  `meta` claims a `.lic` file does and `MachineFile.verifyWithClaims` enforces `exp` with the SAME
-  constant, `LicenseFile.CLOCK_SKEW_TOLERANCE_SECONDS` — never define a second one — raising the
-  same `LicenseFileExpiredException`. A TTL-less checkout legitimately has no `exp`.
+- **Offline machine files carry signed claims too, and `alg` is matched exactly.** Earlier
+  revisions of this file and of the SDK stated the opposite, and the consequence was that a
+  checked-out machine verified forever. `checkout/OfflineFileAlg` is the single exact-equality
+  check for both file types: a substring or prefix test would accept `base64+ml-dsa-87+v2`
+  and `xbase64+ml-dsa-87` too. The signed payload carries the same `meta` claims a `.lic`
+  file does and `MachineFile.verifyWithClaims` enforces `exp` with the SAME constant,
+  `LicenseFile.CLOCK_SKEW_TOLERANCE_SECONDS` — never define a second one — raising the same
+  `LicenseFileExpiredException`. A TTL-less checkout legitimately has no `exp`.
 - **An encrypted `.machine` file's `enc` is `"<nonce_b64>.<ciphertext_b64>"` — two independently
   base64-encoded halves.** An encrypted `.lic` file's is a single `base64(nonce‖ciphertext‖tag)`
-  blob. Same PEM envelope, same `{enc, sig, alg}` shape, same `aes-256-gcm+…+v2` prefix, genuinely
+  blob. Same PEM envelope, same `{enc, sig, alg}` shape, same `aes-256-gcm+…` prefix, genuinely
   different framing: the server builds them through different functions. The doc comment on
   `machine_file.rs`'s own encoder still describes the single-blob form and is stale, which is what
   led all eight SDKs in this fleet to implement it that way. Branch on the encoding prefix from
@@ -518,69 +561,44 @@ source doc for the full set, including analytics/EE items that don't touch this 
   `java.util.Base64.getDecoder()` rejects the `.`. Switching any of this to `getMimeDecoder()` would
   re-hide it and quietly soften the nonce/ciphertext guards; `MachineFileTest` pins the strict
   behaviour for exactly that reason.
-- **Public-key encodings differ per algorithm and per server endpoint — and ECDSA is never SPKI.**
-  `accounts.ecdsa_public_key` holds `ecdsa_pair.public_key().as_ref()`, a raw 65-byte SEC1
-  uncompressed point, so an SPKI-only ECDSA verifier cannot consume a real account key at all —
-  that one was a genuine defect here. RSA is subtler and is NOT a defect: `accounts.public_key`
-  holds `as_der()`, i.e. real SPKI (294 bytes), which this SDK already parsed, while
-  `license_signing.rs`'s `extract_public_key` returns PKCS#1 `RSAPublicKey` (270 bytes) — the form
-  the machine-file fixtures carry, and the form the server's own `verify` helper expects. Both are
-  legitimate distribution paths, so `Ecdsa`/`Rsa` accept both encodings per algorithm rather than
-  guessing which endpoint a caller used. The P-256 curve pin, the on-curve check and the
-  exact-2048-bit modulus check apply on every path.
-  Upstream note: the server test `rsa_public_key_is_spki_der` asserts only `len > 256`, which both
-  270-byte PKCS#1 and 294-byte SPKI satisfy — so it passes while asserting the opposite of what its
-  name claims, and cannot catch this discrepancy.
-- **A file's `kid` names the account's Ed25519 key WHATEVER scheme signed it, and that governs the
-  whole key-set design.** `key_id` is `lowercase_hex(SHA-256(the public key's base64 STRING)[0..8])`
-  — 16 characters, over the stored string and never the 32 decoded bytes, the same trap as the
-  signature covering `enc`'s base64 string (`Ed25519.keyId`, pinned by `Ed25519KeyIdTest` against
-  vectors this repo did not generate, including a negative case for the decode-first answer).
-  `GET /v1/accounts/{id}/signing-keys` serves that id as the resource **`id`**
-  (`accounts/serializer.rs:123`, documented at `:103`), so `SigningKeySet.of` indexes by what the
-  server sent and computes the id only as a cross-check. ⚠️ Lookup matches the **served id alone**
-  — a fleet-wide rule shared with tamga-rust and tamga-dotnet. A served/computed disagreement is
-  its own reportable condition (`mismatchedKeyIds()`), never a fallback lookup: matching the
-  computed id as a second spelling would invent a rule the wire does not have and absorb the one
-  signal that says the server's metadata is wrong. It costs nothing, because keys are tried against
-  the signature before any id is consulted — the rule only decides which error a file that verified
-  under no key reports. Three consequences that are easy to get wrong:
-  (1) `check_out_machine.rs:86-99` picks the *signing* key by scheme but `:127` derives the `kid`
-  from `account.ed25519_public_key` **unconditionally**, so an RSA/ECDSA machine file names a key
-  that cannot verify it — `MachineFile`'s key-set path therefore refuses any suffix but `ed25519`
-  rather than doing a scheme-agnostic lookup. ⚠️ The 12 machine-file fixtures **disagree with the
-  server here**: their generator derived each `kid` from that file's own signing key, so they carry
-  four distinct kids where production emits one. Measured, not assumed. Use them to pin the hash
-  rule and nothing else.
-  (2) An account whose public-key column was never populated stamps `key_id("")` =
-  `e3b0c44298fc1c14` on every file it signs while signing with a real private key — its own
-  condition (`SigningKeyNotPublishedException`), because refetching keys cannot fix it.
-  (3) Verification tries **every** key against the signature before reading the `kid`, never the
-  reverse: the claim lives inside the signed payload, and this both preserves the "authenticate
-  before parsing" rule and lets an `e3b0c44298fc1c14` file verify normally when the real key is
-  held. An unknown `kid` is `UnknownSigningKeyException`, never
-  `SignatureVerificationException` — collapsing the two is the M22 defect itself.
+- **A file's `kid` is the hash of the account's ML-DSA-87 SPKI DER, and it governs the key-set
+  design.** `key_id` is `lowercase_hex(SHA-384(SPKI DER bytes)[0..8])` — 16 characters, over the
+  2614 DER **bytes**, never the base64 string (`MlDsa87.keyId`, pinned by `MlDsa87Test` against
+  the server's own vector). `GET /v1/accounts/{id}/signing-keys` serves that id as the
+  resource **`id`**, so `SigningKeySet.of` indexes by what the server sent and computes the id only
+  as a cross-check. ⚠️ Lookup matches the **served id alone** — a fleet-wide rule shared with
+  tamga-rust and tamga-dotnet. A served/computed disagreement is its own reportable condition
+  (`mismatchedKeyIds()`), never a fallback lookup: matching the computed id as a second spelling
+  would invent a rule the wire does not have and absorb the one signal that says the server's
+  metadata is wrong. It costs nothing, because keys are tried against the signature before any id
+  is consulted — the rule only decides which error a file that verified under no key reports.
+  Verification tries **every** key against the signature before reading the `kid`, never the
+  reverse: the claim lives inside the signed payload, which preserves the "authenticate before
+  parsing" rule. An unknown `kid` is `UnknownSigningKeyException`, never
+  `SignatureVerificationException` — collapsing the two is the M22 defect itself. (A signed
+  validation response is the exception: its `keyid` is outside the signed body, so only the named
+  key is tried.) Every account publishes an ML-DSA-87 key from creation, so the old "unpublished account key" sentinel
+  (`SigningKeyNotPublishedException`) is gone.
   The route needs `account.read`, which `LicenseToken` lacks, so an embedded client must pin keys
-  via `SigningKeySet.ofPublicKeys`; `listSigningKeys()` is for admin-token callers.
-- **`RSA_2048_JWT_RS256` is rejected for machine files.** `MachineFile.verify` throws
-  `TamgaCheckoutException.SchemeNotSupportedException` before attempting any verification — and
-  before `alg` is even parsed — matching the server's `422 SCHEME_NOT_SUPPORTED`. No JWT
-  verification path exists or should be added. The server emits the identical `rsa-sha256` suffix
-  for this scheme and for `RSA_2048_PKCS1_SIGN`, so `alg` cannot identify the scheme even in
-  principle; the caller's `LicenseScheme` is authoritative and `alg` is only ever a cross-check.
-- **Machine-file tests must use server-produced fixtures.** `src/test/resources/machine-file-fixtures/`
-  holds 12 files (4 schemes × plain/encrypted/expired) emitted by the server's own
-  `encode_machine_file`, driven by `manifest.json` through `support/MachineFixtures` and
-  `MachineFileFixtureTest`'s `@ParameterizedTest` — iterate the manifest, never hardcode names.
-  Do not regenerate them from this repo: a self-encoded fixture reproduces whatever this repo
-  believes the format to be, which is exactly how the three bugs above survived. `CheckoutFixture`
-  remains fine for wiring/edge cases but is not evidence about the wire format. Note the valid
-  fixtures carry a real one-hour `ttl`, so never let the wall clock reach `verifyWithClaims` for
-  one — pass a timestamp derived from the file's own `exp`.
-- **Offline-proof field order is load-bearing.** The RSA signature in `proof/OfflineProof.java`
-  covers a specific server-produced key order, recursively alphabetical at every nesting level
-  (matching `serde_json`'s `BTreeMap`-backed output) — NOT literal source/insertion order. See
-  `OfflineProof.java`'s `CRITICAL:` note and `model/CanonicalJson.java`.
+  via `SigningKeySet.ofPublicKeys` (strict: a value that is not an ML-DSA-87 SPKI throws);
+  `listSigningKeys()` is for admin-token callers.
+- **`MachineFile`'s scheme parameter is only a guard.** The verifier is always ML-DSA-87, so the
+  `LicenseScheme`-taking overloads (kept for source compatibility) accept `ML_DSA_87_SIGN` and
+  `null` and throw `SchemeNotSupportedException` for anything else — before `alg` is looked at,
+  matching the server's `422 SCHEME_NOT_SUPPORTED`. The `SigningKeySet` overloads need no scheme.
+- **Offline-file tests use server-produced vectors for the wire format.**
+  `src/test/resources/vectors/ml_dsa_vectors.json` (licence file plain and encrypted, machine
+  file, the `wrong_context` set), `offline-proof-v3.json` and `response-signature.json` are copied
+  from tamga-api (see `PROVENANCE.md`); `MlDsaVectorsTest`, `OfflineProofV3Test` and
+  `ResponseSignatureVerifierTest` iterate them, with the negative cases (tampered
+  message/signature, wrong key, wrong context, truncated or extended signatures, earlier `alg`
+  strings, cross-kind labels). `machine-file-fixtures/` holds server-minted `.machine` files
+  (`MachineFileFixtureTest`). Do not regenerate any of them from this repo.
+  `CheckoutFixture`/`OfflineFiles` sign with a throwaway `MlDsaKey` and are fine for wiring and
+  edge cases but are not evidence about the wire format.
+- **A proof is verified over its own bytes.** `OfflineProofV3` checks the signature over the
+  ASCII bytes of the middle base64url segment and only then decodes it; nothing is re-serialised.
+  `model/CanonicalJson` remains as a public utility but nothing in the SDK needs it for verification.
 - **`check_in_interval`'s wire values are adverbs, not nouns.** The server's accepted set is
   `["daily", "weekly", "monthly", "yearly"]` (`policies/enums.rs:27`), pinned by the identical list
   in the `policies` table's `CHECK` constraint and by the server's own
@@ -705,18 +723,18 @@ only "some license of this account". The contract lives in
   license state, entitlements. Product/policy errors never carry the license.
 - **A verified `.lic` must carry `policy_id` and `product_id`, and a verified `.machine` must carry
   `license_id` and `policy_id`** at EVERY verify entry point (payload error otherwise, never a
-  pass). The server signs the machine ids since 2026-09-06 (tamga-api `MachineResource`), so an
-  older cached file is rejected and must be checked out again. The twelve server-minted fixtures in
-  `src/test/resources/machine-file-fixtures` predate the ids: they are "legacy, no ids" and are only
-  opened through the package-private `MachineFile.verifyLegacyWithoutIdsForTests` seam (signature,
-  decryption and expiry stages). Every other test builds fully formed files with its own signer
-  (`OfflineFiles`, `CheckoutFixture`). TODO: swap in server-regenerated fixtures and delete the
-  seam when the API team supplies them.
-- **Those fixtures have `exp` one hour before `iat`**, so no clock both accepts their `iat` and
-  precedes their `exp`; `MachineFileFixtureTest` opens expired ones only at expired times.
+  pass). Tests build fully formed files with their own signer (`OfflineFiles`, `CheckoutFixture`),
+  and the server's licence and machine vectors carry every attribute the real resources serialize,
+  so `MlDsaVectorsTest` runs them through the full verify path (signature, claims, fingerprint,
+  required ids), not only the signature step.
 - **Response signing** (`TamgaClient.Builder.responseSigning`) lives in `Transport` and
-  `checkout/ResponseSignatureVerifier`; the six shared vectors are in
-  `src/test/resources/vectors` (version 2, 11 cases: replace byte-for-byte, never hand-edit). The
+  `checkout/ResponseSignatureVerifier`; the shared vectors are in
+  `src/test/resources/vectors/response-signature.json` (version 4, 11 cases, body envelope:
+  replace byte-for-byte, never hand-edit). The signature travels in the `meta.signed` envelope, so
+  `Transport` no longer forces `Accept-Encoding: identity` — a transport-level gzip does not change
+  the base64 bytes the digest covers. The body digest is `sha-512`, in both the response and the
+  `"content-digest";req` line. A body that is an envelope and fails is an error even when
+  signatures are not required. The
   signature also covers the request body: `Transport.Sent` keeps the exact bytes it sent, a body
   means the five-component `Signature-Input` and a `"content-digest";req` base line recomputed from
   those bytes, no body means the four-component form, and the wrong form is
@@ -761,16 +779,11 @@ only "some license of this account". The contract lives in
 
 ## Critical Dependency Notes
 
-- **BouncyCastle (`org.bouncycastle:bcprov-jdk18on`) is the one crypto dependency, scoped to
-  exactly Ed25519.** The JDK's own built-in EdDSA support (`java.security.Signature`/`KeyFactory`
-  with algorithm name `"Ed25519"`) only landed in JDK 15, but this module's bytecode target stays
-  at Java 11 so consuming applications aren't forced onto a newer JVM. Used via BouncyCastle's
-  lightweight API only (`Ed25519Signer`/`Ed25519PublicKeyParameters`) — never registered as a JCA
-  `Provider`, keeping the actual dependency surface narrow and auditable. This mirrors
-  `tamga-dotnet`'s own precedent for the identical problem (its BCL also lacks Ed25519; it adds
-  exactly one minimal dependency, `NSec.Cryptography`, scoped the same way) — confirmed by
-  directly reading that repo's `Crypto/` folder, not assumed. AES-256-GCM/ECDSA-P256/RSA/
-  HKDF-SHA256 all stay on JDK built-ins.
+- **BouncyCastle (`bcprov-jdk18on`, pinned at 1.87) is the one crypto dependency, for ML-DSA-87
+  only.** It is an `api` dependency used through its lightweight classes (`MLDSASigner`,
+  `MLDSAPublicKeyParameters`, `ParametersWithContext`), never as a JCA provider. Switch to the
+  JDK's provider only once a released JDK exposes a public FIPS 204 context-string API (tracked as
+  JDK-8351351) and the floor can rise to it. AES-256-GCM and HKDF-SHA256 are JDK built-ins.
 - **Gradle/Checkstyle version coupling is tighter than it looks.** Checkstyle's Ant task is
   compiled against a specific minimum JRE class-file version per major release — Checkstyle 13.x
   requires a JDK 21+ *runtime* to execute (independent of what bytecode level it lints), which
@@ -805,8 +818,7 @@ only "some license of this account". The contract lives in
   escape") if the 4 characters after `u` aren't valid hex, and other errors reported later in the
   same file can be phantom cascades from that one real syntax error, not independent bugs.
 - **Bytecode target vs. build toolchain are deliberately different versions.** `sourceCompatibility`/
-  `targetCompatibility` stay at Java 11 (consumers aren't forced onto a newer JVM, and this is also
-  why Ed25519 goes through BouncyCastle above) while the build toolchain is pinned to Temurin 17
+  `targetCompatibility` stay at Java 11 (consumers aren't forced onto a newer JVM) while the build toolchain is pinned to Temurin 17
   (Checkstyle 13.x's JDK 21+ runtime requirement noted above, and eventual Android/AGP tooling,
   both benefit from a newer build JDK without raising the floor for consumers). Don't "simplify"
   these into the same value.

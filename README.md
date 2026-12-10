@@ -17,7 +17,9 @@ Two independent surfaces, either of which can be used without the other:
 ## Install
 
 Requires Java 11 or newer. The published bytecode target is Java 11; the build toolchain is
-Temurin 17.
+Temurin 17. The one runtime dependency besides OkHttp and Jackson is BouncyCastle
+(`org.bouncycastle:bcprov-jdk18on`), which verifies ML-DSA-87; see
+[Migrating to ML-DSA-87](#migrating-to-ml-dsa-87-server-060-and-newer) for why.
 
 <!-- x-release-please-start-version -->
 ```kotlin
@@ -43,6 +45,67 @@ dependencies {
 </dependency>
 ```
 <!-- x-release-please-end -->
+
+## Migrating to ML-DSA-87 (server 0.6.0 and newer)
+
+Tamga API 0.6.0 signs everything — licence files, machine files, offline proofs and signed
+validation responses — with **ML-DSA-87** (FIPS 204, pure), each format under its own FIPS 204
+context string. Ed25519, ECDSA and RSA were removed with no transition period, and this SDK
+verifies ML-DSA-87 only, with no fallback and no legacy mode.
+
+- **Minimum server version: 0.6.0.** Against an older server nothing offline verifies.
+- **Minimum Java version: unchanged, 11.** The verifier is BouncyCastle 1.87's lightweight
+  `MLDSASigner` with `ParametersWithContext` (never registered as a JCA provider). The JDK's own
+  ML-DSA (JDK 24 and newer) offers no public way to pass a context string, which every Tamga
+  signature needs, so it cannot verify them; BouncyCastle's `jdk18on` line runs on Java 8+, so the
+  floor did not have to move.
+- **Embed the account's ML-DSA-87 public key.** It is the account's `mlDsa87PublicKey`, or
+  `attributes.publicKey` of a `GET /v1/accounts/{accountId}/signing-keys` entry with
+  `algorithm: "ml_dsa_87"` (`TamgaClient.listSigningKeys()`, vendor tooling only): standard base64
+  of the 2614-byte `SubjectPublicKeyInfo`, about 3.5 KB of text, so ship it as a resource in your
+  jar rather than as a string literal. The old Ed25519, ECDSA and RSA keys are refused by
+  `SigningKeySet.ofPublicKeys`.
+- **Files, proofs and signatures from before 0.6.0 no longer verify.** A `.lic` or `.machine`
+  file with any other `alg` than `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`, a `v1x0.` or `v2.`
+  offline proof, and a validation response signed with `ed25519` or `ecdsa-p384-sha384` are each
+  an error: check the file out again or request a new proof. Signed validation responses now carry
+  the signature in the body (see [Signed validation responses](#signed-validation-responses)).
+- **API changes since 1.8.0:**
+  - added `crypto.MlDsa87` (with its `Context` enum) and `proof.OfflineProofV3`;
+  - removed `crypto.Ed25519`, `crypto.Rsa`, `crypto.Ecdsa`, `proof.OfflineProof` (the RSA `v1x0.`
+    proof) and `proof.OfflineProofV2` (the Ed25519 `v2.` proof);
+  - `OfflineProofResult` has only `proof()`: `proofV2()` and the three-argument constructor are
+    gone, as is the `meta.proof_v2` it read;
+  - `SigningKey.ed25519(...)` / `ED25519_ALGORITHM` are now `SigningKey.mlDsa87(...)` /
+    `ML_DSA_87_ALGORITHM` (`"ml_dsa_87"`);
+  - `LicenseScheme` is `ML_DSA_87_SIGN` or `UNKNOWN`: a null or empty wire value means
+    `ML_DSA_87_SIGN`, and anything else, including every removed scheme, is `UNKNOWN`, which no
+    verifier accepts;
+  - `SigningKeySet.verifiesWithAnyKey(message, signature)` takes a third argument, the
+    `MlDsa87.Context` the caller is verifying;
+  - `ResponseSignatureVerifier.verify` takes the response body (the envelope) instead of the three
+    signature headers and returns the verified original body; `isSigned(input, signature)` is
+    replaced by `isSignedEnvelope(body)`;
+  - `TamgaCheckoutException.SigningKeyNotPublishedException` is removed: every account publishes
+    an ML-DSA-87 key from creation.
+
+### Context strings
+
+Every signature is made under the context of its format, and verified under the context of what
+the caller asked to verify — never one read from the input. `LicenseFile` uses the licence-file
+context, `MachineFile` the machine-file one, and so on; a certificate whose `BEGIN` line names
+another kind is refused, and relabelling it does not help, because its signature was made under
+the other context.
+
+| Format | FIPS 204 context (ASCII, no terminator) |
+|---|---|
+| Licence file (`.lic`) | `tamga/license-file/v1` |
+| Machine file (`.machine`) | `tamga/machine-file/v1` |
+| Offline proof (`v3.`) | `tamga/offline-proof/v3` |
+| Signed validation response | `tamga/validation-response/v1` |
+
+Public keys are 2614 bytes, signatures exactly 4627 bytes, and a key's `kid` is the lower-case hex
+of the first eight bytes of SHA-384 over its SPKI DER.
 
 ## Quickstart
 
@@ -278,7 +341,7 @@ import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.checkout.VerifiedLicenseFile;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 
-// Public keys compiled into the build: standard base64 of the raw 32 bytes.
+// Public keys compiled into the build: standard base64 of the 2614-byte ML-DSA-87 SPKI DER.
 SigningKeySet keys = SigningKeySet.ofPublicKeys(CURRENT_PUBLIC_KEY, PREVIOUS_PUBLIC_KEY);
 
 LicenseVerifyOptions options = LicenseVerifyOptions.builder()
@@ -313,6 +376,10 @@ only that *some* license of the account was issued. Everything else you depend o
 for. This is the minimal correct integration:
 
 ```java
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -323,7 +390,7 @@ import sh.tamga.sdk.checkout.LicenseVerifyOptions;
 import sh.tamga.sdk.checkout.OfflineCheckout;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.checkout.VerifiedLicenseAndMachine;
-import sh.tamga.sdk.proof.OfflineProofV2;
+import sh.tamga.sdk.proof.OfflineProofV3;
 
 /** The README's secure-integration example, kept compiling. */
 public final class SecureIntegration {
@@ -331,9 +398,11 @@ public final class SecureIntegration {
   private static final String ACCOUNT_ID = "YOUR-ACCOUNT-ID";
   private static final String PRODUCT_ID = "YOUR-PRODUCT-ID";
 
-  // Your account's public keys: standard base64 of the raw 32 bytes (these two are placeholders).
-  private static final String CURRENT_KEY = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
-  private static final String PREVIOUS_KEY = "2inpWwLgD/oVZFd1+x0roiKhlDOV7qBrlOLAV7e+adA=";
+  // Your account's ML-DSA-87 public keys, as GET /signing-keys publishes them: standard base64 of
+  // the 2614-byte SubjectPublicKeyInfo, about 3.5 KB each, so they ship as resources in your jar
+  // (this repository's copies are the shared test keys -- replace them).
+  private static final String CURRENT_KEY = bundledKey("/tamga-signing-keys/current.pub");
+  private static final String PREVIOUS_KEY = bundledKey("/tamga-signing-keys/previous.pub");
 
   // 1. Public keys compiled into the build. Never fetched at runtime and never merged with
   //    fetched keys. Ship the next key in a release before the account rotates, and keep the
@@ -366,16 +435,27 @@ public final class SecureIntegration {
   }
 
   // 6. A proof is only as fresh as the nonce you asked it to carry and the age you accept.
-  static void verifyProof(String proofV2, String machineId, String fingerprint, String licenseId,
+  static void verifyProof(String proof, String machineId, String fingerprint, String licenseId,
       String nonce, long trustedUnixSeconds) {
     Map<String, Object> challenge = Collections.<String, Object>singletonMap("nonce", nonce);
-    OfflineProofV2.verify(proofV2, TRUSTED_KEYS,
-        OfflineProofV2.Expected.builder(ACCOUNT_ID, machineId, fingerprint)
+    OfflineProofV3.verify(proof, TRUSTED_KEYS,
+        OfflineProofV3.Expected.builder(ACCOUNT_ID, machineId, fingerprint)
             .licenseId(licenseId)
             .productId(PRODUCT_ID)
             .dataset(challenge)
             .build(),
         Duration.ofHours(24), trustedUnixSeconds);
+  }
+
+  private static String bundledKey(String resource) {
+    try (InputStream in = SecureIntegration.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("Missing bundled signing key " + resource);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.US_ASCII).trim();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
   }
 
   private SecureIntegration() {
@@ -407,7 +487,8 @@ What each part is for:
    It cannot run on `quickValidate`, whose flat reply has no license to check and which takes no
    scope: a pinned or scoped client must use `validateById`.
 4. **`responseSigning(keys, true)`.** The client asks for a signature with a fresh nonce on each
-   validation call and refuses a reply that does not verify. The signature also covers the exact
+   validation call and refuses a reply that does not verify (see
+   [Signed validation responses](#signed-validation-responses)). The signature also covers the exact
    request body the client sent (so a relay cannot strip `scope.fingerprint` or
    `scope.entitlements` and forward the unscoped verdict): a request with a body must be answered in
    the five-component form, one without (`quickValidate`) in the four-component form, and anything
@@ -416,8 +497,8 @@ What each part is for:
 5. **Entitlements come from the signed list.** `requiredEntitlements` checks the file's signed
    `entitlements`; a file without the list fails closed (`ENTITLEMENTS_UNAVAILABLE`). Never gate on
    an `included` section, which is not signed.
-6. **Offline proofs v2** are bound to a time, the license and the machine. Put a nonce of your own
-   in `dataset` and require it back, and pass a `maxAge` (`OfflineProofV2.UNLIMITED` is an
+6. **Offline proofs v3** are bound to a time, the license and the machine. Put a nonce of your own
+   in `dataset` and require it back, and pass a `maxAge` (`OfflineProofV3.UNLIMITED` is an
    explicit choice, never a default).
 
 Defaults that differ from earlier releases, all on by default: a plain `.lic` whose signed key is
@@ -426,6 +507,38 @@ is `FINGERPRINT_MISMATCH`; a suspended or expired license is refused
 (`enforceLicenseState(false)` turns that off for a grace-period caller); a file issued in the
 future is `FILE_NOT_YET_VALID`; checkout under a license key requests an encrypted file; and
 `activateMachine` refuses any verdict but `VALID`.
+
+## Signed validation responses
+
+With `responseSigning(keys, require)` every validation call (`validateByKey`, `validateById`,
+`quickValidate`, and the validation inside `activateMachine`) sends
+
+```
+Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="<32 random base64url characters>"
+```
+
+and a signed `2xx` reply keeps its status but comes back as a body-only envelope:
+
+```json
+{"meta":{"signed":{"body":"<std base64 of the original body>",
+  "content_digest":"sha-512=:...:", "signature_input":"sig1=(...);...",
+  "signature":"sig1=:<std base64 of the 4627-byte signature>:"}}}
+```
+
+There are no signature headers: a 4627-byte signature overflows a reverse proxy's default
+response-header buffer, so it travels in the body. The client parses the envelope strictly — the
+document must be exactly that shape, a duplicated or unknown member at any level is refused, and
+`body` must be padded standard base64 — then checks, in order: the `signature_input` form (five
+components when the request had a body, four when it had none), the nonce, the SHA-512 digest of
+the decoded body, the ML-DSA-87 signature under `tamga/validation-response/v1` with **the key whose
+`kid` equals `keyid` only** (no other key in the set is tried), and that the signed `created` is
+within 60 seconds of the body's own `ts`. Only then is the decoded original body handed on; any
+failure is `RESPONSE_SIGNATURE_INVALID` and nothing of the reply is returned. With `require` set, a
+`2xx` reply without an envelope is `RESPONSE_SIGNATURE_MISSING`; without it, such a reply is passed
+through unverified — but an envelope that fails is always an error.
+
+`ResponseSignatureVerifier.verify(keys, method, path, requestBody, nonce, status, envelope)` is the
+same check for a caller holding a raw response; it returns the verified original body.
 
 ## Machine fingerprints
 
@@ -741,8 +854,9 @@ boolean authentic = file.verify(publicKey);
 License license = file.verifyAndDecrypt(publicKey, licenseKey);
 ```
 
-`licenseKey` derives the decryption key for an encrypted file (`alg` = `aes-256-gcm+ed25519+v2`).
-For a plain file (`alg` = `base64+ed25519+v2`) it is compared, in constant time, with the `key` the
+`licenseKey` derives the decryption key for an encrypted file (`alg` =
+`aes-256-gcm+ml-dsa-87`). For a plain file (`alg` = `base64+ml-dsa-87`) it is compared, in
+constant time, with the `key` the
 file carries, and a different one is `LicenseKeyMismatchException` (`LICENSE_KEY_MISMATCH`): a
 plain file is readable by anyone holding it, so the signature alone says nothing about whose it
 is. **Prefer encrypted files** — set `requireEncrypted(true)` — and note a plain file carries the
@@ -782,9 +896,9 @@ claims.keyId();      // kid, so a file survives a signing-key rotation
 
 ### Machine files (`.machine`)
 
-Machine files dispatch the signature check on the license's own signing scheme, supplied by you —
-never on the file's self-declared `alg`. Decryption needs both the license key and the target
-machine's fingerprint.
+Machine files are verified with ML-DSA-87 under the context `tamga/machine-file/v1`, whatever the
+file's self-declared `alg` says. Decryption needs both the license key and the target machine's
+fingerprint.
 
 ```java
 import sh.tamga.sdk.checkout.MachineFile;
@@ -794,7 +908,7 @@ import sh.tamga.sdk.model.Machine;
 MachineFile file = MachineFile.parse(pem);
 
 Machine machine = file.verifyAndDecrypt(
-    LicenseScheme.ED25519_SIGN, publicKey, licenseKey, fingerprint);
+    LicenseScheme.ML_DSA_87_SIGN, publicKey, licenseKey, fingerprint);
 
 machine.fingerprint();
 machine.heartbeatStatus();
@@ -813,10 +927,10 @@ and its machine file together — the recommended entry point — use
 `OfflineCheckout.verifyLicenseAndMachine`; `MachineVerifyOptions` (`requireEncrypted`,
 `requireExpiry`, `expectedLicenseId`, `expectedPolicyIds`) covers a machine file on its own.
 
-Like `.lic` files, machine files must be format **v2**: `alg` is `<encoding>+<signing-suffix>+v2`
-(`base64` or `aes-256-gcm`, crossed with `ed25519`, `ecdsa-p256`, `rsa-sha256` or
-`rsa-pss-sha256`), and a file without the `+v2` marker is rejected outright with no fallback. The
-signing suffix is only cross-checked against the scheme you pass; it never selects the verifier.
+Like `.lic` files, machine files are matched on `alg` exactly: `base64+ml-dsa-87` or
+`aes-256-gcm+ml-dsa-87`. Any other value — an earlier algorithm, a `+v2` suffix, a case variant —
+is an `UnsupportedAlgorithmException` with no fallback. `alg` is not covered by the signature, so
+it is only ever compared, never used to choose how to verify.
 
 The signed payload carries `meta` claims (`iat`/`exp`/`jti`/`kid`), and `exp` is enforced with a
 60-second clock-skew tolerance — the same tolerance and the same
@@ -827,28 +941,28 @@ controls:
 
 ```java
 Machine.MachineWithClaims result = file.verifyWithClaims(
-    LicenseScheme.ED25519_SIGN, publicKey, licenseKey, fingerprint, serverUnixSeconds);
+    LicenseScheme.ML_DSA_87_SIGN, publicKey, licenseKey, fingerprint, serverUnixSeconds);
 
 result.claims().expiresAt();  // null when the checkout had no ttl
 result.machine().fingerprint();
 ```
 
-Supported schemes: `ED25519_SIGN` (and `NONE`, which defaults to Ed25519), `RSA_2048_PKCS1_SIGN`,
-`RSA_2048_PKCS1_PSS_SIGN`, `ECDSA_P256_SIGN`. `RSA_2048_JWT_RS256` throws
-`TamgaCheckoutException.SchemeNotSupportedException` — it is rejected server-side for machine files
-and is deliberately not implemented here.
+The one supported scheme is `ML_DSA_87_SIGN`; a `null` scheme means the same (it is what the
+server stores for the default). Any other value — `LicenseScheme.UNKNOWN`, which is what an
+unrecognised or removed scheme string reads as — throws
+`TamgaCheckoutException.SchemeNotSupportedException`. The `SigningKeySet` overloads need no scheme.
 
-Public keys are accepted in whichever encoding the server hands you. Ed25519 is raw 32 bytes.
-ECDSA-P256 is a raw 65-byte uncompressed point (what the account record stores) or X.509
-`SubjectPublicKeyInfo` DER. RSA is PKCS#1 `RSAPublicKey` DER or SPKI — the server emits both for
-the same key from different endpoints.
+The public key is the 2614-byte `SubjectPublicKeyInfo` DER of the account's ML-DSA-87 key
+(standard base64 on the wire): the fixed 22-byte `id-ml-dsa-87` prefix followed by the 2592-byte
+raw key. A key of another length or with another prefix — a bare raw key, a key of another algorithm —
+is refused.
 
 `MachineFile.validateTtl(int)` mirrors the server's `ttl` bounds (`> 0` and `<= 31536000`, i.e. 365
 days) so a checkout request can fail fast client-side.
 
 ### Surviving a signing-key rotation
 
-When an account rotates its Ed25519 signing key, a file signed **before** the rotation is still
+When an account rotates its ML-DSA-87 signing key, a file signed **before** the rotation is still
 authentic — but against the current key alone it fails with exactly the error a forged file
 produces. Verifying against a *key set* keeps the two apart.
 
@@ -883,13 +997,12 @@ try {
 `verifyAndDecrypt(keys, licenseKey, fingerprint)` and
 `verifyWithClaims(keys, licenseKey, fingerprint, nowUnixSeconds)`.
 
-Three conditions are distinguishable, all subclasses of `TamgaCheckoutException`:
+Two conditions are distinguishable, both subclasses of `TamgaCheckoutException`:
 
 | Condition | Meaning | What to do |
 |---|---|---|
 | `UnknownSigningKeyException` | The file names a key the set does not hold. | Ship a release that compiles the new public key in — the file may well be genuine. A vendor-controlled backend may refetch its set; an installed application must not. |
-| `SigningKeyNotPublishedException` | The file's `kid` is `keyId("")`, so the issuing account never published a public key. A subclass of the above. | Refetching cannot help; the account's key column has to be populated server-side. |
-| `NoUsableSigningKeyException` | The set holds no usable Ed25519 key at all. | Check what was compiled in. |
+| `NoUsableSigningKeyException` | The set holds no usable ML-DSA-87 key at all. | Check what was compiled in. |
 
 Three things are worth knowing before building on this:
 
@@ -902,28 +1015,30 @@ Three things are worth knowing before building on this:
   `account.read` permission, which a license-key credential does not hold (`403`). Rotation is
   handled by shipping the new public key in a release *before* rotating, and keeping retired keys
   in the set.
-- **Key sets are Ed25519-only.** Only Ed25519 keys are ever published or rotated, so
-  `MachineFile`'s key-set entry points refuse an RSA- or ECDSA-signed file rather than guessing.
-  Verify those with the license's own scheme and a single public key.
+- **Key sets are ML-DSA-87-only.** Only ML-DSA-87 keys are published or rotated; a key of any
+  other algorithm in a fetched set is skipped (see `skippedKeyIds()`), and a pinned key that is not
+  an ML-DSA-87 SPKI fails `SigningKeySet.ofPublicKeys` at startup.
 - **Signatures are checked before the `kid` claim is read.** Every key in the set is tried against
   the signature first; the claim — which lives inside the signed payload — is only read once they
   have all failed, and only to choose which error to report. It selects from keys you already
-  trust and can never introduce one.
+  trust and can never introduce one. (A signed validation response is different: its `keyid`
+  sits outside the signed body, so only the key it names is tried.)
 
 ### Offline proofs
 
-A "this machine is still valid" check for air-gapped environments. The server returns two forms
-from `generateOfflineProof`: `OfflineProofResult.proofV2()` (Ed25519, `v2.<payload>.<signature>`,
-`null` on a server that predates it) and the older `proof()`.
+A "this machine is still valid" check for air-gapped environments. `generateOfflineProof` returns
+`OfflineProofResult.proof()`: `v3.<payload>.<signature>`, signed with ML-DSA-87 under the context
+`tamga/offline-proof/v3` (`null` if the server sent none; a `v1x0.` or `v2.` proof from an older
+server is not accepted).
 
 ```java
 import java.time.Duration;
 import java.util.Collections;
-import sh.tamga.sdk.proof.OfflineProofV2;
+import sh.tamga.sdk.proof.OfflineProofV3;
 
-OfflineProofV2.Verified verified = OfflineProofV2.verify(
-    proofV2, keys,
-    OfflineProofV2.Expected.builder(accountId, machineId, fingerprint)
+OfflineProofV3.Verified verified = OfflineProofV3.verify(
+    proof, keys,
+    OfflineProofV3.Expected.builder(accountId, machineId, fingerprint)
         .licenseId(licenseId)
         .productId(PRODUCT_ID)
         .dataset(Collections.<String, Object>singletonMap("nonce", myNonce))
@@ -932,26 +1047,15 @@ OfflineProofV2.Verified verified = OfflineProofV2.verify(
     trustedUnixSeconds);
 ```
 
-The signature covers the middle segment and is checked before it is decoded. A v2 proof is refused
+The signature (4627 bytes, base64url without padding) covers the middle segment's ASCII bytes and is
+checked before it is decoded. A v3 proof is refused
 for a suspended license, for being issued in the future (`PROOF_NOT_YET_VALID`), for being older
 than `maxAge` (`PROOF_TOO_OLD`), for another product, license, machine or fingerprint, and for a
-`dataset` other than the one you require. `maxAge` is required: `OfflineProofV2.UNLIMITED` is an
+`dataset` other than the one you require. `maxAge` is required: `OfflineProofV3.UNLIMITED` is an
 explicit choice.
 
-**The v1x0 proof is deprecated.** `OfflineProof` verifies `v1x0.<base64 signature>` over the
-account, machine and dataset with RSA-2048 PKCS#1 v1.5 — and nothing else: no issue time, no
-license binding, no license state. A proof minted once verifies for as long as the key does, for
-any product of the account. Use it only while the server has no `proof_v2`.
-
-```java
-import sh.tamga.sdk.proof.OfflineProof;
-
-boolean valid = OfflineProof.parse(proofString)
-    .verify(rsaPublicKeyDer, accountId, machineId, fingerprint, dataset);
-```
-
-Insertion order of `dataset` does not matter: the signed payload is rebuilt as canonical JSON,
-recursively key-sorted by UTF-8 byte order at every nesting level.
+The dataset you require is compared with the one the signed payload carries; a proof is verified
+over its own bytes, never over a re-serialised payload.
 
 ## Security notes
 
@@ -967,7 +1071,8 @@ is **removed, not deprecated**; the class that implemented it no longer exists.
 
 **Offline license files must be format v2, and v1 files are rejected outright with no fallback.**
 This is a real behavioral break: a `.lic` file issued before v2 must be re-issued. `alg` is pinned
-to exactly `base64+ed25519+v2` or `aes-256-gcm+ed25519+v2` (`LicenseFile.java::verify`); the signed
+to exactly `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`
+(`OfflineFileAlg.java`, called from `LicenseFile.java::verify`); the signed
 payload must carry `meta` claims `iat`/`exp`/`jti`/`kid`
 (`License.java::parseResourcePayloadWithClaims`, `LicenseFileClaims.java`); and `exp` is enforced
 with a 60-second clock-skew tolerance, not merely reported
@@ -980,19 +1085,19 @@ kept the raw certificate string.
 `LicenseFileTest` has a dedicated regression that signs the decoded bytes and asserts the file is
 rejected.
 
-**The ECDSA verifier pins P-256 explicitly** (`Ecdsa.java::verify`).
-`KeyFactory.getInstance("EC").generatePublic(...)` does not validate that a parsed
-`SubjectPublicKeyInfo`'s declared curve is the one you expect, so the parsed key's
-`ECParameterSpec` is compared against P-256's canonical curve, generator, order and cofactor
-field by field before any verification math runs.
-
-**The RSA verifier enforces a 2048-bit modulus** (`Rsa.java::verifyPkcs1`, `Rsa.java::verifyPss`).
-The `RSA_2048_*` scheme names are exact, so this is an equality check, not a minimum.
+**The ML-DSA-87 verifier takes the context from the API, never from the input**
+(`MlDsa87.java::verify`). Callers pass an `MlDsa87.Context` enum constant — the format they set out
+to verify — and BouncyCastle encodes it as FIPS 204 prescribes (`0x00 ‖ len(ctx) ‖ ctx ‖ M`); the
+SDK never prepends the string itself, and there is no way to ask for the empty context. The key
+must be exactly 2614 bytes beginning with the `id-ml-dsa-87` SPKI prefix and the signature exactly
+4627 bytes; anything else is `false` before any verification math. A file's `BEGIN` label and its
+`alg` are outside the signed bytes, so neither selects a context: `PemEnvelope.strip` requires the
+reader's own label, and a relabelled file fails the signature.
 
 **Canonical JSON sorts keys by UTF-8 bytes, never by `String.compareTo()`**
-(`CanonicalJson.java`). Java's natural string ordering is UTF-16 code-unit ordering, which diverges
-from UTF-8 byte ordering for astral-plane characters — enough to break offline-proof verification
-for a payload containing one.
+(`CanonicalJson.java`, a public utility the SDK itself no longer needs for verification). Java's
+natural string ordering is UTF-16 code-unit ordering, which diverges from UTF-8 byte ordering for
+astral-plane characters.
 
 **AES-GCM decryption fails closed** (`AesGcm.java::open`): a tag mismatch throws rather than
 returning unauthenticated plaintext, and is surfaced as a distinct

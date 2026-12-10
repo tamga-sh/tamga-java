@@ -2,16 +2,18 @@
 
 ## Scope
 
-`tamga-java` reimplements Tamga's offline verification cryptography natively in Java — JDK
-built-ins for AES-256-GCM/HKDF-SHA256/ECDSA-P256/RSA, plus BouncyCastle's lightweight API scoped to
-exactly Ed25519 (the one primitive the JDK itself doesn't support at this module's Java 11 target).
-No JNI, no native library, no C code. See `CLAUDE.md`'s "Crypto Architecture" section for the full
+`tamga-java` reimplements Tamga's offline verification cryptography in Java: AES-256-GCM and
+HKDF-SHA256 from the JDK, and ML-DSA-87 (FIPS 204, pure, with a context string) from BouncyCastle
+(`org.bouncycastle:bcprov-jdk18on:1.87`, lightweight API, never registered as a JCA provider).
+ML-DSA-87 is the only asymmetric signature the SDK verifies. BouncyCastle is used because the
+JDK's own ML-DSA (JDK 24+) has no public context-string API. No JNI, no native library, no C code. See `CLAUDE.md`'s "Crypto Architecture" section for the full
 rationale and primitive-by-primitive mapping. The highest-risk code lives in:
 
-- [`src/main/java/sh/tamga/sdk/crypto/`](src/main/java/sh/tamga/sdk/crypto/) — Ed25519, AES-256-GCM, HKDF-SHA256, ECDSA-P256, and RSA (PKCS#1v1.5/PSS) verification primitives.
+- [`src/main/java/sh/tamga/sdk/crypto/`](src/main/java/sh/tamga/sdk/crypto/) — AES-256-GCM, HKDF-SHA256 and ML-DSA-87 verification primitives.
 - [`src/main/java/sh/tamga/sdk/checkout/`](src/main/java/sh/tamga/sdk/checkout/) — `.lic`/`.machine` file parse/verify/decrypt.
 - [`src/main/java/sh/tamga/sdk/proof/`](src/main/java/sh/tamga/sdk/proof/) — offline proof verification.
-- [`src/main/java/sh/tamga/sdk/model/CanonicalJson.java`](src/main/java/sh/tamga/sdk/model/CanonicalJson.java) — the canonical JSON serializer the offline-proof signature covers.
+- [`src/main/java/sh/tamga/sdk/checkout/ResponseSignatureVerifier.java`](src/main/java/sh/tamga/sdk/checkout/ResponseSignatureVerifier.java) — signed validation responses (the `meta.signed` body envelope).
+- [`src/main/java/sh/tamga/sdk/model/CanonicalJson.java`](src/main/java/sh/tamga/sdk/model/CanonicalJson.java) — a canonical JSON serializer (a utility; the v3 offline proof signs the payload segment text, not a re-serialisation).
 
 Out of scope for now: the full `TamgaClient` HTTP-facing surface (entitlements, heartbeat
 scheduling, the JSON:API error envelope) is still deferred — see the scope notes in `error/`,
@@ -73,6 +75,43 @@ write-up describing `.lic` key derivation as "not a KDF", "naive" or
 "zero-padded" is describing a version of this SDK that is no longer
 published.
 
+## ML-DSA-87 Migration (Tamga API 0.6.0) — Compatibility Warning
+
+Tamga API 0.6.0 replaced every earlier signature scheme (Ed25519, ECDSA,
+RSA) with ML-DSA-87. This SDK follows, with no fallback: a file with any
+other `alg`, a `v1x0.` or `v2.` offline proof, an unknown scheme and a
+validation response signed the old way are all verification errors.
+Files, proofs and public keys issued before API 0.6.0 no longer verify and
+must be issued again; the account's ML-DSA-87 public key is its
+`mlDsa87PublicKey`, also published by
+`GET /v1/accounts/{accountId}/signing-keys`.
+
+What the verifier enforces
+([`src/main/java/sh/tamga/sdk/crypto/MlDsa87.java`](src/main/java/sh/tamga/sdk/crypto/MlDsa87.java)):
+
+- **The FIPS 204 context comes from the API the caller used, never from the
+  input.** `LicenseFile` verifies under `tamga/license-file/v1`,
+  `MachineFile` under `tamga/machine-file/v1`, `OfflineProofV3` under
+  `tamga/offline-proof/v3` and `ResponseSignatureVerifier` under
+  `tamga/validation-response/v1`. The context is an enum, so the empty
+  context cannot be requested, and BouncyCastle encodes it
+  (`0x00 ‖ len(ctx) ‖ ctx ‖ M`); the SDK never prepends it to the message.
+  A certificate's `BEGIN` label is outside the signed bytes: each reader
+  requires its own label, and a relabelled certificate fails because its
+  signature was made under the other context.
+- The public key is a 2614-byte `SubjectPublicKeyInfo`: the fixed 22-byte
+  `id-ml-dsa-87` prefix and the 2592-byte raw key. Any other length or
+  prefix is refused before BouncyCastle sees it.
+- The signature is exactly 4627 bytes; any other length is refused before
+  verification.
+- The `kid` is the first 8 bytes of SHA-384 over the SPKI DER, lower-case
+  hex.
+- A signed validation response is a body envelope parsed strictly
+  (duplicate or unknown members at any level, trailing data and unpadded
+  base64 are refused) and verified only with the key its `keyid` names —
+  never with another key in the set, and never falling back to an
+  unverified body.
+
 ## Offline License File Format v2 — Compatibility Warning
 
 **v1 `.lic` files are rejected outright. There is no fallback path.** A
@@ -82,10 +121,10 @@ is a real behavioral break, not a soft deprecation.
 What v2 adds, and where it is enforced
 ([`src/main/java/sh/tamga/sdk/checkout/LicenseFile.java`](src/main/java/sh/tamga/sdk/checkout/LicenseFile.java)):
 
-- `alg` must be exactly `base64+ed25519+v2` or `aes-256-gcm+ed25519+v2`.
-  Anything else — including the v1 spellings without the `+v2` suffix —
-  throws `UnsupportedAlgorithmException`
-  (`LicenseFile.java::verify`).
+- `alg` must be exactly `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`.
+  Anything else — every earlier algorithm and any suffix included — throws
+  `UnsupportedAlgorithmException` (`OfflineFileAlg.java`, called from
+  `LicenseFile.java::verify`).
 - The signed payload carries a `meta` claims object: `iat`, `exp`, `jti`,
   `kid`
   ([`src/main/java/sh/tamga/sdk/model/LicenseFileClaims.java`](src/main/java/sh/tamga/sdk/model/LicenseFileClaims.java)).
@@ -116,21 +155,16 @@ welcome):
 - The certificate's `alg` field is read but not itself covered by the
   signature (only `enc` is signed) — used solely to choose
   AES-GCM-decrypt vs. plain-decode, never to select the signature verifier
-  (that's always Ed25519 for license files, and always the caller-supplied
-  scheme, never the file's own `alg`, for machine files — see
-  `MachineFile.java::verify`). Flipping `alg` on an otherwise-validly-signed
+  (that is always ML-DSA-87 under the reader's own context, for license and
+  machine files alike).
+  Flipping `alg` on an otherwise-validly-signed
   file fails closed in both directions (ciphertext misread as plaintext JSON
   fails to parse; plaintext misread as `nonce||ciphertext||tag` fails the
   AES-GCM tag check) — this is an accepted wire-format tradeoff shared with
   the other Tamga SDKs, not an oversight. For license files the blast radius
   is smaller still, since `alg` is additionally pinned to two exact literals
-  before anything else happens (`LicenseFile.java::verify`).
-- `MachineFile` treats "`alg` does not contain `aes-256-gcm`" as "plain",
-  rather than matching a fixed literal set
-  (`MachineFile.java::verifyAndDecrypt`). `alg` is unauthenticated either
-  way, and both branches fail closed, so this is security-neutral; it exists
-  because a plain non-Ed25519 machine file's `alg` is just its signature
-  suffix (`rsa-sha256`, `ecdsa-sha256`) with no encoding prefix at all.
+  before anything else happens, for `.lic` and `.machine` files alike
+  (`OfflineFileAlg.java`).
 
 ## Rate Limiting (HTTP 429)
 
