@@ -3,6 +3,10 @@ package sh.tamga.sdk.error;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -59,6 +63,24 @@ class SigningKeyExceptionTest {
     assertThat(error.trustedKeyIds()).containsExactly("1111111111111111");
     assertThatThrownBy(() -> error.trustedKeyIds().add("x"))
         .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  void trustedKeyIdsIsNeverNullAfterJavaSerialization() throws Exception {
+    // The list is transient; a deserialized exception reports none rather than null.
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+      out.writeObject(new TamgaCheckoutException.SignatureVerificationException(
+          Collections.singletonList("1111111111111111")));
+    }
+    Object copy;
+    try (ObjectInputStream in =
+        new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+      copy = in.readObject();
+    }
+
+    assertThat(((TamgaCheckoutException.SignatureVerificationException) copy).trustedKeyIds())
+        .isEmpty();
   }
 
   @Test

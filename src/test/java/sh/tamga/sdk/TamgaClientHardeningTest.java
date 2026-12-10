@@ -619,6 +619,16 @@ class TamgaClientHardeningTest {
   }
 
   @Test
+  void explicitNullProofIsNoProofRatherThanTheTextNull() throws Exception {
+    enqueue("{\"data\":{\"id\":\"m-1\",\"type\":\"machines\",\"attributes\":{}},"
+        + "\"meta\":{\"proof\":null}}");
+
+    OfflineProofResult result = builder().build().generateOfflineProof("m-1", null);
+
+    assertThat(result.proof()).isNull();
+  }
+
+  @Test
   void activationWhoseValidationReplyCarriesNoVerdictIsRefused() throws Exception {
     enqueue(machineBody());
     enqueue("{\"data\":{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{}}}");

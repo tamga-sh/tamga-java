@@ -164,6 +164,24 @@ class OfflineFileInputsTest {
     assertThat(MachineVerifyOptions.builder().nowUnixSeconds(0).build().now()).isZero();
   }
 
+  // ------------------------------------------------------- signature encoding
+
+  @Test
+  void signatureThatIsNotBase64IsSignatureFailureOnTheKeySetPath() {
+    String licenceEnc = CheckoutFixture.plainEnc(CheckoutFixture.licensePayloadJson(LICENSE_KEY));
+    String machineEnc = CheckoutFixture.plainEnc(CheckoutFixture.machinePayloadJson(FINGERPRINT));
+    String licence = CheckoutFixture.wrapLicensePem(licenceEnc, "!!!not base64!!!",
+        CheckoutFixture.alg(false));
+    String machine = CheckoutFixture.wrapMachinePem(machineEnc, "!!!not base64!!!",
+        CheckoutFixture.alg(false));
+
+    assertThatThrownBy(() -> LicenseFile.parse(licence).verifyWithClaims(keys(), LICENSE_KEY, NOW))
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+    assertThatThrownBy(() -> MachineFile.parse(machine)
+        .verifyWithClaims(keys(), LICENSE_KEY, FINGERPRINT, NOW))
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+  }
+
   // ------------------------------------------------------------ strict JSON
 
   @Test
@@ -244,6 +262,15 @@ class OfflineFileInputsTest {
     assertThatThrownBy(() -> MachineFile.parse(machinePem(machine))
         .verifyWithClaims(keys(), LICENSE_KEY, FINGERPRINT, NOW))
         .isExactlyInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
+  }
+
+  @Test
+  void signedNullExpiryMeansTheFileNeverExpires() {
+    String licence = new String(CheckoutFixture.licensePayloadJson(LICENSE_KEY, 2_000_000_000L),
+        StandardCharsets.UTF_8).replace("\"exp\":2000000000", "\"exp\":null");
+
+    assertThat(LicenseFile.parse(licensePem(licence))
+        .verifyWithClaims(keys(), LICENSE_KEY, NOW).claims().expiresAt()).isNull();
   }
 
   @ParameterizedTest

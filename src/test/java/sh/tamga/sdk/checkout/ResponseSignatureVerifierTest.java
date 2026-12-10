@@ -315,6 +315,60 @@ class ResponseSignatureVerifierTest {
     assertInvalidAt(withSigned("signature_input", upper), INPUT_STEP);
   }
 
+  @Test
+  void onlyAnObjectWithMetaSignedIsRecognisedAsAnEnvelope() {
+    for (String body : new String[] {"[1]", "\"meta\"", "{\"meta\":1}", "{\"meta\":{}}",
+        "not json"}) {
+      assertThat(ResponseSignatureVerifier.isSignedEnvelope(body.getBytes(StandardCharsets.UTF_8)))
+          .as(body).isFalse();
+    }
+    assertThat(ResponseSignatureVerifier.isSignedEnvelope(null)).isFalse();
+  }
+
+  @Test
+  void envelopeThatIsNotExactlyMetaSignedIsRefusedByTheShapeCheck() {
+    String signed = "{\"body\":\"e30=\",\"content_digest\":\"x\",\"signature_input\":\"x\","
+        + "\"signature\":\"x\"}";
+    String[][] cases = {
+        {"{\"other\":{\"signed\":" + signed + "}}", "not exactly"},
+        {"{\"meta\":{\"signed\":" + signed + "},\"data\":{}}", "not exactly"},
+        {"{\"meta\":{\"unsigned\":" + signed + "}}", "not exactly"},
+        {"{\"meta\":{\"signed\":\"x\"}}", "four strings"},
+        {"{\"meta\":{\"signed\":" + signed.replace("}", ",\"extra\":\"x\"}") + "}}",
+            "four strings"},
+        {"{\"meta\":{\"signed\":" + signed.replace("\"signature\":\"x\"",
+            "\"signature\":1") + "}}", "meta.signed.signature is missing or not a string"}};
+
+    for (String[] c : cases) {
+      assertThatThrownBy(() -> verify(good(), keys(), c[0].getBytes(StandardCharsets.UTF_8)))
+          .as(c[0])
+          .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+          .hasMessageContaining(c[1]);
+    }
+  }
+
+  @Test
+  void bodyOutsideTheStandardPaddedBase64AlphabetIsRefused() {
+    for (String body : new String[] {"ab-c", "ab_c", "Y===", "YQ", "Y Q="}) {
+      assertInvalidAt(withSigned("body", body), "meta.signed.body is not padded standard base64");
+    }
+    // One and two pad characters are both standard: these pass the form and fail only later.
+    for (String body : new String[] {"YQ==", "YWI=", "YWJj"}) {
+      assertInvalidAt(withSigned("body", body), "content_digest does not match the body");
+    }
+  }
+
+  @Test
+  void missingMethodIsRefusedLikePathWithoutV1() {
+    JsonNode good = good();
+
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), null,
+        good.get("request").get("path").asText(), requestBody(good), nonceOf(good), 200,
+        envelopeOf(good)))
+        .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("the request path has no /v1/ segment");
+  }
+
   /** The old and every unlisted algorithm name is refused whatever the signature says. */
   @Test
   void anyAlgorithmOtherThanMlDsa87IsRefused() {
