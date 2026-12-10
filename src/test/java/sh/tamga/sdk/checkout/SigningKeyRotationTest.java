@@ -6,22 +6,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.junit.jupiter.api.Test;
-import sh.tamga.sdk.crypto.Ed25519;
 import sh.tamga.sdk.crypto.Hkdf;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.LicenseScheme;
 import sh.tamga.sdk.model.SigningKey;
 import sh.tamga.sdk.support.CheckoutFixture;
+import sh.tamga.sdk.support.MlDsaKey;
 
 /**
  * The defect this whole path exists to close: an offline file signed BEFORE the account rotated
- * its Ed25519 signing key is authentic, and against a single embedded key it fails with exactly
+ * its ML-DSA-87 signing key is authentic, and against a single embedded key it fails with exactly
  * the error a forgery produces -- so a paying customer holding a valid file is locked out and the
  * error sends support to the wrong place.
  */
@@ -30,37 +29,38 @@ class SigningKeyRotationTest {
   private static final String LICENSE_KEY = "TAMGA-ROTATION-TEST";
   private static final String FINGERPRINT = "fp-rotation";
 
-  private static Ed25519PrivateKeyParameters generateKey() {
-    return new Ed25519PrivateKeyParameters(new SecureRandom());
+  private static MlDsaKey generateKey() {
+    return MlDsaKey.generate();
   }
 
-  private static String publicKeyBase64(Ed25519PrivateKeyParameters key) {
-    return Base64.getEncoder().encodeToString(key.generatePublicKey().getEncoded());
+  private static String publicKeyBase64(MlDsaKey key) {
+    return Base64.getEncoder().encodeToString(key.publicKey());
   }
 
   private static SigningKey resource(String publicKey, String status) throws IOException {
-    String json = "{\"type\":\"signing-keys\",\"id\":\"" + Ed25519.keyId(publicKey)
-        + "\",\"attributes\":{\"algorithm\":\"ed25519\",\"publicKey\":\"" + publicKey
+    String keyId = MlDsa87.keyId(Base64.getDecoder().decode(publicKey));
+    String json = "{\"type\":\"signing-keys\",\"id\":\"" + keyId
+        + "\",\"attributes\":{\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"" + publicKey
         + "\",\"status\":\"" + status + "\",\"created\":\"2026-01-01T00:00:00Z\"}}";
     return SigningKey.fromResourceNode(new ObjectMapper().readTree(json));
   }
 
-  private static String licensePem(Ed25519PrivateKeyParameters signer, String keyId) {
+  private static String licensePem(MlDsaKey signer, String keyId) {
     return licensePem(signer, keyId, null);
   }
 
-  private static String licensePem(Ed25519PrivateKeyParameters signer, String keyId, Long exp) {
+  private static String licensePem(MlDsaKey signer, String keyId, Long exp) {
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, exp, keyId);
     String enc = CheckoutFixture.plainEnc(json);
-    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v2");
+    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(false));
   }
 
-  private static String machinePem(Ed25519PrivateKeyParameters signer, String keyId) {
+  private static String machinePem(MlDsaKey signer, String keyId) {
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, keyId);
     String enc = CheckoutFixture.plainEnc(json);
-    return CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v2");
+    return CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(false));
   }
 
   // ------------------------------------------------------------- the defect
@@ -68,22 +68,22 @@ class SigningKeyRotationTest {
   @Test
   void fileSignedBeforeTheRotationStillVerifiesAgainstTheRetiredKey() throws IOException {
     // The whole point of the endpoint: retired keys are published so an old file keeps verifying.
-    Ed25519PrivateKeyParameters retired = generateKey();
-    Ed25519PrivateKeyParameters current = generateKey();
+    MlDsaKey retired = generateKey();
+    MlDsaKey current = generateKey();
     SigningKeySet keys = SigningKeySet.of(Arrays.asList(
         resource(publicKeyBase64(current), "active"),
         resource(publicKeyBase64(retired), "retired")));
-    String pem = licensePem(retired, Ed25519.keyId(publicKeyBase64(retired)));
+    String pem = licensePem(retired, retired.keyId());
 
     VerifiedLicenseFile verified =
         LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L);
 
     assertThat(verified.license().id()).isEqualTo("lic_123");
-    assertThat(verified.claims().keyId()).isEqualTo(Ed25519.keyId(publicKeyBase64(retired)));
+    assertThat(verified.claims().keyId()).isEqualTo(retired.keyId());
     // The key that actually verified comes back, so a caller can see the file predates the
     // rotation and is due a fresh checkout even though nothing is wrong with it.
     assertThat(verified.key().isRetired()).isTrue();
-    assertThat(verified.key().keyId()).isEqualTo(Ed25519.keyId(publicKeyBase64(retired)));
+    assertThat(verified.key().keyId()).isEqualTo(retired.keyId());
   }
 
   @Test
@@ -91,14 +91,14 @@ class SigningKeyRotationTest {
     // The behaviour being fixed, pinned so the contrast is explicit rather than asserted in prose:
     // against the current key alone, an authentic pre-rotation file is indistinguishable from a
     // forgery.
-    Ed25519PrivateKeyParameters retired = generateKey();
-    Ed25519PrivateKeyParameters current = generateKey();
-    String pem = licensePem(retired, Ed25519.keyId(publicKeyBase64(retired)));
+    MlDsaKey retired = generateKey();
+    MlDsaKey current = generateKey();
+    String pem = licensePem(retired, retired.keyId());
 
     LicenseFile file = LicenseFile.parse(pem);
 
-    assertThat(file.verify(current.generatePublicKey().getEncoded())).isFalse();
-    assertThatThrownBy(() -> file.verifyAndDecrypt(current.generatePublicKey().getEncoded(),
+    assertThat(file.verify(current.publicKey())).isFalse();
+    assertThatThrownBy(() -> file.verifyAndDecrypt(current.publicKey(),
         LICENSE_KEY))
         .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
@@ -107,10 +107,10 @@ class SigningKeyRotationTest {
 
   @Test
   void keyIdTheSetDoesNotHoldIsNotReportedAsForgery() {
-    Ed25519PrivateKeyParameters missing = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey missing = generateKey();
+    MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
-    String claimed = Ed25519.keyId(publicKeyBase64(missing));
+    String claimed = missing.keyId();
     String pem = licensePem(missing, claimed);
 
     assertThatThrownBy(
@@ -122,7 +122,7 @@ class SigningKeyRotationTest {
               (TamgaCheckoutException.UnknownSigningKeyException) e;
           assertThat(unknown.keyId()).isEqualTo(claimed);
           assertThat(unknown.availableKeyIds())
-              .containsExactly(Ed25519.keyId(publicKeyBase64(held)));
+              .containsExactly(held.keyId());
         });
   }
 
@@ -130,12 +130,12 @@ class SigningKeyRotationTest {
   void tamperedFileNamingHeldKeyStaysSignatureFailure() {
     // The other half of the distinction: the named key is right here and the signature still
     // fails. That is tampering, and reporting it as a stale key set would be the worse mistake.
-    Ed25519PrivateKeyParameters key = generateKey();
+    MlDsaKey key = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
-        Ed25519.keyId(publicKeyBase64(key)));
+        key.keyId());
     String enc = CheckoutFixture.plainEnc(json);
-    String forgedSignature = Base64.getEncoder().encodeToString(new byte[64]);
-    String pem = CheckoutFixture.wrapLicensePem(enc, forgedSignature, "base64+ed25519+v2");
+    String forgedSignature = Base64.getEncoder().encodeToString(new byte[MlDsa87.SIGNATURE_LENGTH]);
+    String pem = CheckoutFixture.wrapLicensePem(enc, forgedSignature, CheckoutFixture.alg(false));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(key));
 
     assertThatThrownBy(
@@ -147,8 +147,8 @@ class SigningKeyRotationTest {
   @Test
   void fileThatNamesNoKeyAtAllIsSignatureFailure() {
     // No claim to act on, so there is nothing that distinguishes it from a forgery.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey signer = generateKey();
+    MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
     String pem = licensePem(signer, null);
 
@@ -159,8 +159,8 @@ class SigningKeyRotationTest {
 
   @Test
   void anEmptyKeySetReportsNoUsableKeyRatherThanAnUnknownOne() {
-    Ed25519PrivateKeyParameters signer = generateKey();
-    String pem = licensePem(signer, Ed25519.keyId(publicKeyBase64(signer)));
+    MlDsaKey signer = generateKey();
+    String pem = licensePem(signer, signer.keyId());
 
     assertThatThrownBy(() -> LicenseFile.parse(pem)
         .verifyWithClaims(SigningKeySet.empty(), LICENSE_KEY, 1_767_225_600L))
@@ -177,51 +177,16 @@ class SigningKeyRotationTest {
   void setWhoseOnlyKeysWereUnusableNamesThemInTheError() {
     // Distinct from an empty set only in the diagnostics: the caller fetched keys and every one of
     // them was dropped, which is worth saying out loud next to the failure.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    String pem = licensePem(signer, Ed25519.keyId(publicKeyBase64(signer)));
+    MlDsaKey signer = generateKey();
+    String pem = licensePem(signer, signer.keyId());
     SigningKeySet keys = SigningKeySet.of(Collections.singletonList(
-        SigningKey.ed25519("0000000000000000", "!!!not base64!!!")));
+        SigningKey.mlDsa87("0000000000000000", "!!!not base64!!!")));
 
     assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1L))
         .isInstanceOf(TamgaCheckoutException.NoUsableSigningKeyException.class)
         .satisfies(e -> assertThat(
             ((TamgaCheckoutException.NoUsableSigningKeyException) e).presentKeyIds())
             .containsExactly("0000000000000000"));
-  }
-
-  // ---------------------------------------- the unpublished-key-column case
-
-  @Test
-  void theUnpublishedAccountSentinelIsItsOwnDistinguishableCondition() {
-    // key_id("") -- what an account whose ed25519_public_key column was never populated stamps on
-    // every file it signs. No key set can ever hold this id, so "refetch the keys" is the wrong
-    // advice and this is not an ordinary stale-set failure.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
-    SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
-    String pem = licensePem(signer, Ed25519.UNPUBLISHED_ACCOUNT_KEY_ID);
-
-    assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1L))
-        .isInstanceOf(TamgaCheckoutException.SigningKeyNotPublishedException.class)
-        // Still an unknown-key failure for a caller who only cares that it is not a forgery.
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
-        .hasMessageContaining("no published Ed25519 public key");
-  }
-
-  @Test
-  void fileNamingTheUnpublishedSentinelStillVerifiesWhenTheRealKeyIsHeld() {
-    // The payoff of checking signatures before reading the claim. Such a file IS signed by a real
-    // private key -- only the kid names nothing -- so selecting a key by kid first would refuse it
-    // even with the right key in hand.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
-    String pem = licensePem(signer, Ed25519.UNPUBLISHED_ACCOUNT_KEY_ID);
-
-    VerifiedLicenseFile verified =
-        LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L);
-
-    assertThat(verified.license().id()).isEqualTo("lic_123");
-    assertThat(verified.claims().keyId()).isEqualTo(Ed25519.UNPUBLISHED_ACCOUNT_KEY_ID);
   }
 
   @Test
@@ -236,10 +201,10 @@ class SigningKeyRotationTest {
     // verifyWithClaims, so it stayed green under the kid-first mutation it names. This one dies
     // under it: kid-first would look for "deadbeefdeadbeef", find no entry named by the file's
     // kid, and refuse a file that is genuinely signed by a key in hand.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    String realKeyId = Ed25519.keyId(publicKeyBase64(signer));
+    MlDsaKey signer = generateKey();
+    String realKeyId = signer.keyId();
     SigningKeySet keys = SigningKeySet.of(Collections.singletonList(
-        SigningKey.ed25519("deadbeefdeadbeef", publicKeyBase64(signer))));
+        SigningKey.mlDsa87("deadbeefdeadbeef", publicKeyBase64(signer))));
     String pem = licensePem(signer, realKeyId);
 
     VerifiedLicenseFile verified =
@@ -256,12 +221,12 @@ class SigningKeyRotationTest {
 
   @Test
   void encryptedLicenseFileVerifiesAndDecryptsThroughKeySet() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
-        Ed25519.keyId(publicKeyBase64(signer)));
+        signer.keyId());
     String enc = CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY));
-    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(true));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
 
     VerifiedLicenseFile verified =
@@ -275,12 +240,12 @@ class SigningKeyRotationTest {
     // The signature covers enc's base64 string, so it verifies before the license key is used at
     // all. Keeping the two distinct is what lets a caller say "check your license key" instead of
     // "this file may be forged".
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
-        Ed25519.keyId(publicKeyBase64(signer)));
+        signer.keyId());
     String enc = CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY));
-    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(true));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
 
     assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, "WRONG-KEY", 1L))
@@ -291,13 +256,13 @@ class SigningKeyRotationTest {
   void unreadableClaimOnUnverifiableFileDegradesToSignatureFailure() {
     // The kid probe runs on bytes nothing vouched for, and here it cannot even be decrypted. The
     // honest answer is the plain signature failure, not a guess about which key was meant.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey signer = generateKey();
+    MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
-        Ed25519.keyId(publicKeyBase64(signer)));
+        signer.keyId());
     String enc = CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY));
-    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(true));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
 
     assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, "WRONG-KEY", 1L))
@@ -308,9 +273,9 @@ class SigningKeyRotationTest {
 
   @Test
   void theSignedExpiryIsEnforcedOnTheKeySetPathToo() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
-    String pem = licensePem(signer, Ed25519.keyId(publicKeyBase64(signer)), 1_767_225_600L);
+    String pem = licensePem(signer, signer.keyId(), 1_767_225_600L);
 
     assertThatThrownBy(
         () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_700L))
@@ -319,9 +284,9 @@ class SigningKeyRotationTest {
 
   @Test
   void ttlLessFileVerifiesThroughTheWallClockEntryPoint() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
-    String pem = licensePem(signer, Ed25519.keyId(publicKeyBase64(signer)));
+    String pem = licensePem(signer, signer.keyId());
 
     VerifiedLicenseFile verified = LicenseFile.parse(pem).verifyAndDecrypt(keys, LICENSE_KEY);
 
@@ -331,11 +296,11 @@ class SigningKeyRotationTest {
 
   @Test
   void anUnsupportedAlgIsRejectedBeforeAnyKeyIsTried() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null, "whatever");
     String enc = CheckoutFixture.plainEnc(json);
-    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v1");
+    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        "base64+ed25519+v2");
 
     assertThatThrownBy(() -> LicenseFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(signer)), LICENSE_KEY, 1L))
@@ -346,12 +311,12 @@ class SigningKeyRotationTest {
 
   @Test
   void machineFileSignedBeforeRotationVerifiesAgainstTheRetiredKey() throws IOException {
-    Ed25519PrivateKeyParameters retired = generateKey();
-    Ed25519PrivateKeyParameters current = generateKey();
+    MlDsaKey retired = generateKey();
+    MlDsaKey current = generateKey();
     SigningKeySet keys = SigningKeySet.of(Arrays.asList(
         resource(publicKeyBase64(current), "active"),
         resource(publicKeyBase64(retired), "retired")));
-    String pem = machinePem(retired, Ed25519.keyId(publicKeyBase64(retired)));
+    String pem = machinePem(retired, retired.keyId());
 
     VerifiedMachineFile verified = MachineFile.parse(pem)
         .verifyWithClaims(keys, LICENSE_KEY, FINGERPRINT, 1_767_225_600L);
@@ -362,26 +327,26 @@ class SigningKeyRotationTest {
 
   @Test
   void encryptedMachineFileVerifiesAndDecryptsThroughKeySet() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null,
-        Ed25519.keyId(publicKeyBase64(signer)));
+        signer.keyId());
     String enc = CheckoutFixture.machineEncryptedEnc(json,
         Hkdf.deriveMachineFileKey(LICENSE_KEY, FINGERPRINT));
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(true));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
 
     VerifiedMachineFile verified = MachineFile.parse(pem)
         .verifyAndDecrypt(keys, LICENSE_KEY, FINGERPRINT);
 
     assertThat(verified.machine().fingerprint()).isEqualTo(FINGERPRINT);
-    assertThat(verified.claims().keyId()).isEqualTo(Ed25519.keyId(publicKeyBase64(signer)));
+    assertThat(verified.claims().keyId()).isEqualTo(signer.keyId());
   }
 
   @Test
   void unknownKeyIdOnMachineFileIsNotReportedAsForgery() {
-    Ed25519PrivateKeyParameters missing = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey missing = generateKey();
+    MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
     String pem = machinePem(missing, "0f0f0f0f0f0f0f0f");
 
@@ -394,40 +359,38 @@ class SigningKeyRotationTest {
   }
 
   @Test
-  void nonEd25519MachineFileIsRefusedByTheKeySetPath() {
-    // A key set holds Ed25519 keys only, and an RSA- or ECDSA-signed file's kid names the
-    // account's Ed25519 key rather than the key that signed it -- matching on it would be worse
-    // than useless. Refuse rather than pretend.
-    Ed25519PrivateKeyParameters signer = generateKey();
+  void machineFileWithAnEarlierAlgIsRefusedByTheKeySetPath() {
+    // A key set holds ML-DSA-87 keys only. A file claiming an earlier algorithm is refused, never
+    // tried against a key.
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, "0f0f0f0f0f0f0f0f");
     String enc = CheckoutFixture.plainEnc(json);
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
         "base64+rsa-sha256+v2");
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(signer)), LICENSE_KEY,
             FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class)
-        .hasMessageContaining("Ed25519 keys only");
+        .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class);
   }
 
   @Test
   void theSchemeAwareMachinePathIsUnchanged() {
-    Ed25519PrivateKeyParameters signer = generateKey();
-    String pem = machinePem(signer, Ed25519.keyId(publicKeyBase64(signer)));
+    MlDsaKey signer = generateKey();
+    String pem = machinePem(signer, signer.keyId());
 
     assertThat(MachineFile.parse(pem)
-        .verify(LicenseScheme.ED25519_SIGN, signer.generatePublicKey().getEncoded())).isTrue();
+        .verify(LicenseScheme.ML_DSA_87_SIGN, signer.publicKey())).isTrue();
   }
 
   @Test
   void theSignedExpiryIsEnforcedOnTheMachineKeySetPathToo() {
-    Ed25519PrivateKeyParameters signer = generateKey();
+    MlDsaKey signer = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, 1_767_225_600L,
-        Ed25519.keyId(publicKeyBase64(signer)));
+        signer.keyId());
     String enc = CheckoutFixture.plainEnc(json);
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(false));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(signer));
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
@@ -439,9 +402,10 @@ class SigningKeyRotationTest {
   void licenseFileWhoseEncIsNotBase64FallsBackToTheSignatureFailure() {
     // The kid probe cannot even decode the payload, so there is nothing to tell the caller beyond
     // "this did not verify". Guessing at a key set problem here would be an invention.
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey held = generateKey();
     String pem = CheckoutFixture.wrapLicensePem("!!!not base64!!!",
-        Base64.getEncoder().encodeToString(new byte[64]), "base64+ed25519+v2");
+        Base64.getEncoder().encodeToString(new byte[MlDsa87.SIGNATURE_LENGTH]),
+        CheckoutFixture.alg(false));
 
     assertThatThrownBy(() -> LicenseFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L))
@@ -452,27 +416,28 @@ class SigningKeyRotationTest {
   void encryptedLicenseFileSignedByAnAbsentKeyIsStillDistinguishable() {
     // The probe has to decrypt to read the claim here, and it can: the license key is right. So a
     // rotated-away key stays distinguishable even when the payload is encrypted.
-    Ed25519PrivateKeyParameters missing = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey missing = generateKey();
+    MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
-        Ed25519.keyId(publicKeyBase64(missing)));
+        missing.keyId());
     String enc = CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY));
-    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, missing),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, missing),
+        CheckoutFixture.alg(true));
 
     assertThatThrownBy(() -> LicenseFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L))
         .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
         .satisfies(e -> assertThat(
             ((TamgaCheckoutException.UnknownSigningKeyException) e).keyId())
-            .isEqualTo(Ed25519.keyId(publicKeyBase64(missing))));
+            .isEqualTo(missing.keyId()));
   }
 
   @Test
   void machineFileWhoseEncIsNotBase64FallsBackToTheSignatureFailure() {
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey held = generateKey();
     String pem = CheckoutFixture.wrapMachinePem("!!!not base64!!!",
-        Base64.getEncoder().encodeToString(new byte[64]), "base64+ed25519+v2");
+        Base64.getEncoder().encodeToString(new byte[MlDsa87.SIGNATURE_LENGTH]),
+        CheckoutFixture.alg(false));
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
@@ -482,8 +447,8 @@ class SigningKeyRotationTest {
 
   @Test
   void machineFileWithNoKeyIdClaimFallsBackToTheSignatureFailure() {
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey signer = generateKey();
+    MlDsaKey held = generateKey();
     String pem = machinePem(signer, null);
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
@@ -494,11 +459,11 @@ class SigningKeyRotationTest {
 
   @Test
   void machineFileWhosePayloadIsNotJsonFallsBackToTheSignatureFailure() {
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey signer = generateKey();
+    MlDsaKey held = generateKey();
     String enc = CheckoutFixture.plainEnc("not json at all".getBytes(StandardCharsets.UTF_8));
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(false));
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
@@ -508,13 +473,13 @@ class SigningKeyRotationTest {
 
   @Test
   void encryptedMachineFileSignedByAnAbsentKeyIsStillDistinguishable() {
-    Ed25519PrivateKeyParameters missing = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey missing = generateKey();
+    MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, "0f0f0f0f0f0f0f0f");
     String enc = CheckoutFixture.machineEncryptedEnc(json,
         Hkdf.deriveMachineFileKey(LICENSE_KEY, FINGERPRINT));
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, missing),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, missing),
+        CheckoutFixture.alg(true));
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
@@ -526,13 +491,13 @@ class SigningKeyRotationTest {
   void encryptedMachineFileWithTheWrongFingerprintFallsBackToTheSignatureFailure() {
     // The probe cannot decrypt without the right fingerprint, so it reports nothing and the plain
     // signature failure stands.
-    Ed25519PrivateKeyParameters signer = generateKey();
-    Ed25519PrivateKeyParameters held = generateKey();
+    MlDsaKey signer = generateKey();
+    MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, "0f0f0f0f0f0f0f0f");
     String enc = CheckoutFixture.machineEncryptedEnc(json,
         Hkdf.deriveMachineFileKey(LICENSE_KEY, FINGERPRINT));
-    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "aes-256-gcm+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(true));
 
     assertThatThrownBy(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,

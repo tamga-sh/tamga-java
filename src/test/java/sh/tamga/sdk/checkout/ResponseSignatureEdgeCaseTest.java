@@ -1,106 +1,167 @@
 package sh.tamga.sdk.checkout;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
 import sh.tamga.sdk.support.Vectors;
 
-/** Every way a signed response can be malformed is a refusal, never a pass. */
+/**
+ * Every way a signed envelope can be malformed is a refusal, never a pass and never a fall back to
+ * the unsigned body: the shape is exactly {@code {"meta":{"signed":{four strings}}}}.
+ */
 class ResponseSignatureEdgeCaseTest {
 
-  private static final JsonNode GOOD = Vectors.load("response-signature.json").get("cases").get(0);
+  private static final JsonNode VECTORS = Vectors.load("response-signature.json");
+  private static final JsonNode GOOD = VECTORS.get("cases").get(0);
   private static final String NONCE = "q3JpX0dLm9wT2fV8aZcE1uYbN4sRhK7d";
   private static final byte[] REQUEST_BODY =
       GOOD.get("request").get("body").asText().getBytes(StandardCharsets.UTF_8);
   private static final String PATH = GOOD.get("request").get("path").asText();
-  private static final String DIGEST =
-      GOOD.get("response").get("headers").get("Content-Digest").asText();
-  private static final String INPUT =
-      GOOD.get("response").get("headers").get("Signature-Input").asText();
-  private static final String SIGNATURE =
-      GOOD.get("response").get("headers").get("Signature").asText();
-  private static final byte[] BODY =
-      GOOD.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8);
+  private static final String ENVELOPE = GOOD.get("response").get("envelope").asText();
+  private static final String SIGNED = signedObject();
+
+  /** The {@code {"body":...,...}} object text as the server wrote it. */
+  private static String signedObject() {
+    String prefix = "{\"meta\":{\"signed\":";
+    if (!ENVELOPE.startsWith(prefix) || !ENVELOPE.endsWith("}}")) {
+      throw new IllegalStateException("unexpected envelope layout");
+    }
+    return ENVELOPE.substring(prefix.length(), ENVELOPE.length() - 2);
+  }
 
   private static SigningKeySet keys() {
-    return SigningKeySet.ofPublicKeys(
-        Vectors.load("response-signature.json").get("public_key_b64").asText());
+    return SigningKeySet.ofPublicKeys(VECTORS.get("public_key_b64").asText());
   }
 
-  private static void verify(SigningKeySet keys, String path, String digest, String input,
-      String signature, byte[] body) {
-    ResponseSignatureVerifier.verify(keys, "POST", path, REQUEST_BODY, NONCE, 200, digest, input,
-        signature, body);
+  private static void verify(SigningKeySet keys, String path, String envelope) {
+    ResponseSignatureVerifier.verify(keys, "POST", path, REQUEST_BODY, NONCE, 200,
+        envelope == null ? null : envelope.getBytes(StandardCharsets.UTF_8));
   }
 
-  private static void assertInvalid(Runnable call) {
-    assertThatThrownBy(call::run)
+  private static void assertInvalid(String envelope) {
+    assertThatThrownBy(() -> verify(keys(), PATH, envelope)).describedAs(envelope)
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test
-  void missingSignatureHeaderIsInvalid() {
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, null, SIGNATURE, BODY));
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, null, BODY));
-    assertInvalid(() -> verify(keys(), PATH, null, INPUT, SIGNATURE, BODY));
+  void theUnmodifiedEnvelopeVerifies() {
+    assertThatCode(() -> verify(keys(), PATH, ENVELOPE)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void duplicatedMemberAtAnyLevelIsRefused() {
+    String inner = SIGNED.substring(1);
+    assertInvalid("{\"meta\":{\"signed\":" + SIGNED + "},\"meta\":{\"signed\":" + SIGNED + "}}");
+    assertInvalid("{\"meta\":{\"signed\":" + SIGNED + ",\"signed\":" + SIGNED + "}}");
+    assertInvalid("{\"meta\":{\"signed\":{\"body\":\"e30=\"," + inner + "}}");
+  }
+
+  @Test
+  void anUnknownMemberAtAnyLevelIsRefused() {
+    String inner = SIGNED.substring(0, SIGNED.length() - 1);
+    assertInvalid("{\"meta\":{\"signed\":" + SIGNED + "},\"data\":{}}");
+    assertInvalid("{\"meta\":{\"signed\":" + SIGNED + ",\"ts\":\"2025-11-30T00:00:00Z\"}}");
+    assertInvalid("{\"meta\":{\"signed\":" + inner + ",\"keyid\":\"x\"}}}");
+  }
+
+  @Test
+  void missingOrNonStringMemberIsRefused() {
+    for (String member : new String[] {"body", "content_digest", "signature_input",
+        "signature"}) {
+      String renamed = SIGNED.replace("\"" + member + "\":", "\"x" + member + "\":");
+      assertInvalid("{\"meta\":{\"signed\":" + renamed + "}}");
+    }
+    assertInvalid("{\"meta\":{\"signed\":{\"body\":1,\"content_digest\":\"a\","
+        + "\"signature_input\":\"b\",\"signature\":\"c\"}}}");
+    assertInvalid("{\"meta\":{\"signed\":null}}");
+    assertInvalid("{\"meta\":{\"signed\":[]}}");
+    assertInvalid("{\"meta\":[]}");
+    assertInvalid("[]");
+    assertInvalid("{}");
+  }
+
+  @Test
+  void trailingContentOrBrokenJsonIsRefused() {
+    assertInvalid(ENVELOPE + "{}");
+    assertInvalid(ENVELOPE + " x");
+    assertInvalid(ENVELOPE.substring(0, ENVELOPE.length() - 1));
+    assertInvalid("");
+    assertInvalid(null);
+  }
+
+  @Test
+  void bodyThatIsNotPaddedStandardBase64IsRefused() {
+    JsonNode body = GOOD.get("response").get("body");
+    String standard = Base64.getEncoder()
+        .encodeToString(body.asText().getBytes(StandardCharsets.UTF_8));
+    String urlSafe = standard.replace('+', '-').replace('/', '_');
+    String unpadded = standard.replace("=", "");
+
+    for (String bad : new String[] {urlSafe, unpadded, standard + "\n", "e30"}) {
+      if (!bad.equals(standard)) {
+        assertInvalid(ENVELOPE.replace(standard, bad));
+      }
+    }
   }
 
   @Test
   void pathWithoutV1SegmentIsInvalid() {
-    assertInvalid(() -> verify(keys(), "/health", DIGEST, INPUT, SIGNATURE, BODY));
-    assertInvalid(() -> verify(keys(), null, DIGEST, INPUT, SIGNATURE, BODY));
+    assertThatThrownBy(() -> verify(keys(), "/health", ENVELOPE))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    assertThatThrownBy(() -> verify(keys(), null, ENVELOPE))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test
-  void signatureHeaderThatIsNotBase64OfSixtyFourBytesIsInvalid() {
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, "sig1=garbage", BODY));
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, "sig1=:AAAA:", BODY));
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, "sig1=:AAA=A:", BODY));
+  void signatureThatIsNotBase64OfTheMlDsaWidthIsInvalid() {
+    String signature = SIGNED.replaceAll(".*\"signature\":\"([^\"]*)\".*", "$1");
+    for (String wrong : new String[] {"sig1=garbage", "sig1=:AAAA:", "sig1=:AAA=A:",
+        "sig1=:AAAAAA:", sig(96), sig(4626), sig(4628),
+        signature.substring(0, signature.length() - 2) + ":"}) {
+      assertInvalid(ENVELOPE.replace(signature, wrong));
+    }
+  }
+
+  private static String sig(int length) {
+    return "sig1=:" + Base64.getEncoder().encodeToString(new byte[length]) + ":";
   }
 
   @Test
   void anEmptyKeySetCannotVerifyAnything() {
-    assertInvalid(() -> verify(SigningKeySet.empty(), PATH, DIGEST, INPUT, SIGNATURE, BODY));
-    assertInvalid(() -> verify(null, PATH, DIGEST, INPUT, SIGNATURE, BODY));
-  }
-
-  @Test
-  void signedBodyThatIsNotJsonOrCarriesNoTimestampIsInvalid() {
-    // The signature check precedes the body parse, so these bodies need their own valid
-    // signatures to reach it -- an unsigned replacement is refused one step earlier, by the
-    // digest. Either way the response is never returned.
-    byte[] notJson = "not json".getBytes(StandardCharsets.UTF_8);
-    byte[] noTs = "{\"meta\":{}}".getBytes(StandardCharsets.UTF_8);
-
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, SIGNATURE, notJson));
-    assertInvalid(() -> verify(keys(), PATH, DIGEST, INPUT, SIGNATURE, noTs));
+    assertThatThrownBy(() -> verify(SigningKeySet.empty(), PATH, ENVELOPE))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    assertThatThrownBy(() -> verify(null, PATH, ENVELOPE))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test
   void differentRequestBodyThanTheOneSentFailsTheSignature() {
     byte[] stripped = "{\"key\":\"TAMGA-VECTOR-KEY-0001\"}".getBytes(StandardCharsets.UTF_8);
 
-    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, stripped, NONCE,
-        200, DIGEST, INPUT, SIGNATURE, BODY));
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, stripped,
+        NONCE, 200, ENVELOPE.getBytes(StandardCharsets.UTF_8)))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test
   void bodylessRequestExpectsTheFourComponentForm() {
-    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, null, NONCE, 200,
-        DIGEST, INPUT, SIGNATURE, BODY));
-    assertInvalid(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, new byte[0], NONCE,
-        200, DIGEST, INPUT, SIGNATURE, BODY));
+    byte[] envelope = ENVELOPE.getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, null, NONCE,
+        200, envelope)).isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, new byte[0],
+        NONCE, 200, envelope))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test
-  void theDigestIsTheStandardBase64Sha256Form() {
-    assertThat(ResponseSignatureVerifier.sha256Digest(BODY)).isEqualTo(DIGEST);
-    assertThat(ResponseSignatureVerifier.isSigned(null, null)).isFalse();
-    assertThat(ResponseSignatureVerifier.isSigned(INPUT, null)).isTrue();
-    assertThat(ResponseSignatureVerifier.isSigned(null, SIGNATURE)).isTrue();
+  void anotherStatusThanTheSignedOneFailsTheSignature() {
+    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST", PATH, REQUEST_BODY,
+        NONCE, 201, ENVELOPE.getBytes(StandardCharsets.UTF_8)))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 }

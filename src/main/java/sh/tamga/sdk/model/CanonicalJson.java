@@ -7,9 +7,11 @@ import java.util.Map;
 
 /**
  * Recursively alphabetically-key-sorted (by UTF-8 byte order), whitespace-free JSON serialization
- * -- reproduces {@code serde_json::Value}'s {@code BTreeMap}-backed serialization order (see
- * {@code proof.OfflineProof}'s remarks). Arrays keep their original element order (JSON arrays are
- * ordered by spec; only object keys get sorted).
+ * -- reproduces {@code serde_json::Value}'s {@code BTreeMap}-backed serialization order, the form
+ * the server's removed {@code v1x0.} offline proof signed. The current {@code v3.} proof signs the
+ * base64url payload segment instead and needs no canonicalisation; this stays as a general
+ * utility. Arrays keep their original element order (JSON arrays are ordered by spec; only object
+ * keys get sorted).
  *
  * <p>Walks the natural {@code Object}-boxed tree Jackson produces when binding into {@code
  * Map<String, Object>}/{@code List<Object>} ({@link String}, {@link Integer}/{@link Long}, {@link

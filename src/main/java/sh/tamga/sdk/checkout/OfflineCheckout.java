@@ -25,8 +25,8 @@ public final class OfflineCheckout {
    * file inherits {@code requireEncrypted}, {@code requireExpiry} and the clock from it, and is
    * additionally required to carry the license's id and policy id.
    *
-   * <p>Machine files signed with a scheme other than Ed25519 are refused: a key set holds only
-   * Ed25519 keys. Verify those with {@link MachineFile#verifyWithClaims} and the license's scheme.
+   * <p>Both files are verified against the same ML-DSA-87 key set: there is no per-license signing
+   * scheme any more.
    *
    * @throws TamgaCheckoutException.LicenseMismatchException if the machine file belongs to another
    *     license, or does not say which

@@ -5,7 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -13,17 +18,26 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
+import sh.tamga.sdk.model.SigningKey;
+import sh.tamga.sdk.support.MlDsaVectors;
 import sh.tamga.sdk.support.Vectors;
 
-/** The eleven shared response-signature vectors (version 2), driven straight at the verifier. */
+/**
+ * The eleven shared response-signature vectors (version 4, body envelope) driven straight at the
+ * verifier, plus the {@code wrong_context} response and the signed validation of {@code
+ * ml_dsa_vectors.json}.
+ */
 class ResponseSignatureVerifierTest {
 
+  private static final ObjectMapper JSON = new ObjectMapper();
   private static final JsonNode VECTORS = Vectors.load("response-signature.json");
   private static final Pattern NONCE = Pattern.compile("nonce=\"([^\"]+)\"");
 
   static Stream<JsonNode> cases() {
     Stream.Builder<JsonNode> cases = Stream.builder();
     VECTORS.get("cases").forEach(cases::add);
+    cases.add(MlDsaVectors.root().get("signed_validation"));
+    MlDsaVectors.root().path("wrong_context").path("validation_responses").forEach(cases::add);
     return cases.build();
   }
 
@@ -43,29 +57,63 @@ class ResponseSignatureVerifierTest {
     return nonce.group(1);
   }
 
-  private static void verify(JsonNode vector, SigningKeySet keys) {
+  static byte[] envelopeOf(JsonNode vector) {
+    return vector.get("response").get("envelope").asText().getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static byte[] verify(JsonNode vector, SigningKeySet keys, byte[] envelope) {
     JsonNode request = vector.get("request");
-    JsonNode response = vector.get("response");
-    JsonNode headers = response.get("headers");
-    ResponseSignatureVerifier.verify(keys, request.get("method").asText(),
+    return ResponseSignatureVerifier.verify(keys, request.get("method").asText(),
         request.get("path").asText(), requestBody(vector), nonceOf(vector),
-        response.get("status").asInt(), headers.get("Content-Digest").asText(),
-        headers.get("Signature-Input").asText(), headers.get("Signature").asText(),
-        response.get("body").asText().getBytes(StandardCharsets.UTF_8));
+        vector.get("response").get("status").asInt(), envelope);
+  }
+
+  private static byte[] verify(JsonNode vector, SigningKeySet keys) {
+    return verify(vector, keys, envelopeOf(vector));
+  }
+
+  /** The good case's envelope with one {@code meta.signed} member replaced. */
+  private static byte[] withSigned(String member, String value) {
+    try {
+      JsonNode envelope = JSON.readTree(envelopeOf(good()));
+      ((ObjectNode) envelope.get("meta").get("signed")).put(member, value);
+      return JSON.writeValueAsBytes(envelope);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private static String signedMember(String member) {
+    try {
+      return JSON.readTree(envelopeOf(good())).get("meta").get("signed").get(member).asText();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private static JsonNode good() {
+    return VECTORS.get("cases").get(0);
+  }
+
+  private static void assertInvalid(byte[] envelope) {
+    assertThatThrownBy(() -> verify(good(), keys(), envelope))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @ParameterizedTest
   @MethodSource("cases")
   void everyCaseHasTheExpectedOutcome(JsonNode vector) {
     String expected = vector.get("outcome").get("verification").asText();
+    String name = vector.get("name").asText();
 
     if ("OK".equals(expected)) {
-      assertThatCode(() -> verify(vector, keys())).describedAs(vector.get("name").asText())
-          .doesNotThrowAnyException();
+      byte[] inner = verify(vector, keys());
+      assertThat(new String(inner, StandardCharsets.UTF_8)).describedAs(name)
+          .isEqualTo(vector.get("response").get("body").asText());
     } else {
       assertThat(expected).isEqualTo("RESPONSE_SIGNATURE_INVALID");
       assertThatThrownBy(() -> verify(vector, keys()))
-          .describedAs(vector.get("name").asText())
+          .describedAs(name)
           .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
           .satisfies(e -> assertThat(((TamgaResponseSignatureException) e).errorCode())
               .isEqualTo("RESPONSE_SIGNATURE_INVALID"));
@@ -73,52 +121,121 @@ class ResponseSignatureVerifierTest {
   }
 
   @Test
-  void theVectorFileIsVersionTwoWithElevenCases() {
-    assertThat(VECTORS.get("version").asInt()).isEqualTo(2);
+  void theVectorFileIsVersionFourWithElevenCases() {
+    assertThat(VECTORS.get("version").asInt()).isEqualTo(4);
+    assertThat(VECTORS.get("algorithm").asText()).isEqualTo("ml-dsa-87");
     assertThat(VECTORS.get("cases")).hasSize(11);
+    assertThat(MlDsaVectors.root().path("wrong_context").path("validation_responses")).hasSize(1);
+  }
+
+  static Stream<JsonNode> wrongContextResponses() {
+    Stream.Builder<JsonNode> cases = Stream.builder();
+    MlDsaVectors.root().get("wrong_context").get("validation_responses").forEach(cases::add);
+    return cases.build();
+  }
+
+  /**
+   * A response signed under another format's context passes every structural check (form, nonce,
+   * digest, path, key) and fails only when the signature itself is checked.
+   */
+  @ParameterizedTest
+  @MethodSource("wrongContextResponses")
+  void wrongContextResponseFailsAtTheSignatureStep(JsonNode vector) {
+    assertThatThrownBy(() -> verify(vector, keys()))
+        .describedAs(vector.get("name").asText())
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("does not verify");
+  }
+
+  @Test
+  void everyEnvelopeIsRecognisedAsSignedAndEveryOriginalBodyIsNot() {
+    for (JsonNode vector : VECTORS.get("cases")) {
+      assertThat(ResponseSignatureVerifier.isSignedEnvelope(envelopeOf(vector))).isTrue();
+      assertThat(ResponseSignatureVerifier.isSignedEnvelope(
+          vector.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8)))
+          .isFalse();
+    }
+    assertThat(ResponseSignatureVerifier.isSignedEnvelope(null)).isFalse();
+    assertThat(ResponseSignatureVerifier.isSignedEnvelope(new byte[0])).isFalse();
+    assertThat(ResponseSignatureVerifier.isSignedEnvelope("[1]".getBytes(StandardCharsets.UTF_8)))
+        .isFalse();
+    assertThat(ResponseSignatureVerifier.isSignedEnvelope("{".getBytes(StandardCharsets.UTF_8)))
+        .isFalse();
   }
 
   @Test
   void keySetWithoutTheSigningKeyRejectsTheGoodCase() {
     SigningKeySet other = SigningKeySet.ofPublicKeys(VECTORS.get("other_public_key_b64").asText());
 
-    assertThatThrownBy(() -> verify(VECTORS.get("cases").get(0), other))
-        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    assertThatThrownBy(() -> verify(good(), other))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("not in the trusted key set");
   }
 
+  /**
+   * Only the key the signature names is tried. Here the set holds the right key under another id
+   * and the wrong key under the named one: a verifier that fell back to every key would pass.
+   */
   @Test
-  void keyIsFoundEvenWhenTheResponseNamesDifferentKeyId() {
-    // kid is tried first, then every key: a stale or absent kid must not lose a good signature.
-    SigningKeySet both = SigningKeySet.ofPublicKeys(VECTORS.get("other_public_key_b64").asText(),
-        VECTORS.get("public_key_b64").asText());
+  void theNamedKeyAloneIsTriedNeverTheRestOfTheSet() throws IOException {
+    String kid = VECTORS.get("kid").asText();
+    SigningKeySet misfiled = SigningKeySet.of(Arrays.asList(
+        resource(kid, VECTORS.get("other_public_key_b64").asText()),
+        resource("0123456789abcdef", VECTORS.get("public_key_b64").asText())));
+    assertThat(misfiled.contains(kid)).isTrue();
 
-    assertThatCode(() -> verify(VECTORS.get("cases").get(0), both)).doesNotThrowAnyException();
+    assertThatThrownBy(() -> verify(good(), misfiled))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("does not verify");
+  }
+
+  private static SigningKey resource(String id, String publicKey) throws IOException {
+    return SigningKey.fromResourceNode(JSON.readTree("{\"type\":\"signing-keys\",\"id\":\"" + id
+        + "\",\"attributes\":{\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"" + publicKey
+        + "\",\"status\":\"active\"}}"));
   }
 
   @Test
   void signatureInputThatIsNotTheStrictCanonicalFormIsRejected() {
-    JsonNode good = VECTORS.get("cases").get(0);
-    JsonNode headers = good.get("response").get("headers");
-    String relaxed = headers.get("Signature-Input").asText().replace("alg=\"ed25519\"",
-        "alg=\"ed25519\";tag=\"x\"");
+    String input = signedMember("signature_input");
 
-    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys(), "POST",
-        good.get("request").get("path").asText(), requestBody(good), nonceOf(good), 200,
-        headers.get("Content-Digest").asText(), relaxed, headers.get("Signature").asText(),
-        good.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8)))
-        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    for (String relaxed : new String[] {
+        input.replace("alg=\"ml-dsa-87\"", "alg=\"ml-dsa-87\";tag=\"x\""),
+        input + " ", " " + input, input + "\n", input.replace("sig1=", "sig2="),
+        input.replace(";nonce=", "; nonce=")}) {
+      assertInvalid(withSigned("signature_input", relaxed));
+    }
+  }
+
+  /** {@code \d} would also match non-ASCII digits; the grammar is {@code [0-9]} only. */
+  @Test
+  void createdValueWithNonAsciiDigitsIsRejected() {
+    String input = signedMember("signature_input");
+    String arabicIndic = input.replaceFirst("created=[0-9]", "created=١");
+
+    assertThat(arabicIndic).isNotEqualTo(input);
+    assertInvalid(withSigned("signature_input", arabicIndic));
+  }
+
+  /** The old and every unlisted algorithm name is refused whatever the signature says. */
+  @Test
+  void anyAlgorithmOtherThanMlDsa87IsRefused() {
+    String input = signedMember("signature_input");
+
+    for (String alg : new String[] {"ecdsa-p384-sha384", "ed25519", "ecdsa-p256-sha256",
+        "rsa-pss-sha512", "ML-DSA-87", "ml-dsa-65", "ml-dsa-87-v2", ""}) {
+      assertInvalid(withSigned("signature_input",
+          input.replace("alg=\"ml-dsa-87\"", "alg=\"" + alg + "\"")));
+    }
   }
 
   @Test
   void proxyThatPrefixesThePathStillMatchesBecauseOnlyFromV1OnIsSigned() {
-    JsonNode good = VECTORS.get("cases").get(0);
-    JsonNode headers = good.get("response").get("headers");
+    JsonNode good = good();
 
     assertThatCode(() -> ResponseSignatureVerifier.verify(keys(), "POST",
         "/tamga-proxy" + good.get("request").get("path").asText(), requestBody(good),
-        nonceOf(good), 200, headers.get("Content-Digest").asText(),
-        headers.get("Signature-Input").asText(), headers.get("Signature").asText(),
-        good.get("response").get("body").asText().getBytes(StandardCharsets.UTF_8)))
+        nonceOf(good), 200, envelopeOf(good)))
         .doesNotThrowAnyException();
   }
 
@@ -130,6 +247,24 @@ class ResponseSignatureVerifierTest {
     assertThat(first).matches("[A-Za-z0-9_-]{32}");
     assertThat(first).isNotEqualTo(second);
     assertThat(ResponseSignatureVerifier.acceptSignatureValue(first))
-        .isEqualTo("algorithm=\"ed25519\"; nonce=\"" + first + "\"");
+        .isEqualTo("algorithm=\"ml-dsa-87\"; nonce=\"" + first + "\"");
+  }
+
+  /** A body digest in the sha-256 form is not the sha-512 the server signs. */
+  @Test
+  void sha256ContentDigestIsRefused() throws Exception {
+    byte[] body = good().get("response").get("body").asText().getBytes(StandardCharsets.UTF_8);
+    String sha256 = "sha-256=:" + java.util.Base64.getEncoder().encodeToString(
+        java.security.MessageDigest.getInstance("SHA-256").digest(body)) + ":";
+
+    assertInvalid(withSigned("content_digest", sha256));
+  }
+
+  @Test
+  void theDigestIsTheStandardBase64Sha512Form() {
+    byte[] body = good().get("response").get("body").asText().getBytes(StandardCharsets.UTF_8);
+
+    assertThat(ResponseSignatureVerifier.sha512Digest(body))
+        .isEqualTo(signedMember("content_digest"));
   }
 }

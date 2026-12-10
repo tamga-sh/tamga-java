@@ -193,7 +193,7 @@ class ResourceModelsTest {
   void licenseDecodesTheFullApiResource() throws Exception {
     License license = License.fromResourceNode(node(
         "{\"id\":\"lic-1\",\"type\":\"licenses\",\"attributes\":{\"key\":\"K\",\"name\":\"Acme\","
-            + "\"status\":\"ACTIVE\",\"scheme\":\"ED25519_SIGN\",\"max_machines\":5,"
+            + "\"status\":\"ACTIVE\",\"scheme\":\"ML_DSA_87_SIGN\",\"max_machines\":5,"
             + "\"max_users\":3,\"machines_count\":2,"
             + "\"protected\":true,\"floating\":true,\"strict\":true,\"encrypted\":true,"
             + "\"suspended\":true,\"created\":\"2026-08-20T10:00:00Z\","
@@ -202,7 +202,7 @@ class ResourceModelsTest {
 
     assertThat(license.name()).isEqualTo("Acme");
     assertThat(license.status()).isEqualTo("ACTIVE");
-    assertThat(license.scheme()).isEqualTo("ED25519_SIGN");
+    assertThat(license.scheme()).isEqualTo("ML_DSA_87_SIGN");
     assertThat(license.maxMachines()).isEqualTo(5);
     assertThat(license.maxUsers()).isEqualTo(3);
     assertThat(license.machinesCount()).isEqualTo(2);

@@ -9,10 +9,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.License;
+import sh.tamga.sdk.support.MlDsaKey;
 import sh.tamga.sdk.support.OfflineFiles;
 
 /** What an application can require of a {@code .lic} file, one option at a time. */
@@ -20,7 +20,7 @@ class LicenseVerifyOptionsTest {
 
   private static final long NOW = OfflineFiles.ISSUED_AT + 3600L;
 
-  private final Ed25519PrivateKeyParameters signer = OfflineFiles.newSigningKey();
+  private final MlDsaKey signer = OfflineFiles.newSigningKey();
   private final SigningKeySet keys = OfflineFiles.keySetOf(signer);
 
   private LicenseVerifyOptions.Builder options() {
@@ -158,7 +158,7 @@ class LicenseVerifyOptionsTest {
   @Test
   void requireEncryptedStillReportsBadSignatureAsSignatureFailure() {
     // Signature first: the encryption requirement must not hint at a file nobody vouched for.
-    Ed25519PrivateKeyParameters stranger = OfflineFiles.newSigningKey();
+    MlDsaKey stranger = OfflineFiles.newSigningKey();
     String pem = OfflineFiles.licensePem(stranger, OfflineFiles.licenseAttributes(),
         OfflineFiles.ISSUED_AT, null, false);
 

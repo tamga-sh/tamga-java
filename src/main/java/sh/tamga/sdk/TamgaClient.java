@@ -91,7 +91,7 @@ import sh.tamga.sdk.model.ValidationResult;
  *
  * <p>Offline verification does not go through this class and needs no client at all -- see
  * {@link sh.tamga.sdk.checkout.LicenseFile}, {@link sh.tamga.sdk.checkout.MachineFile} and
- * {@link sh.tamga.sdk.proof.OfflineProof}.
+ * {@link sh.tamga.sdk.proof.OfflineProofV3}.
  */
 public final class TamgaClient {
 
@@ -372,9 +372,8 @@ public final class TamgaClient {
   /**
    * Downloads an offline {@code .machine} certificate and returns its PEM text.
    *
-   * <p>Verify the result with {@link sh.tamga.sdk.checkout.MachineFile}, passing the owning
-   * license's scheme -- the algorithm comes from the license, never from the file's own
-   * {@code alg} field.
+   * <p>Verify the result with {@link sh.tamga.sdk.checkout.MachineFile}. Every file is signed with
+   * the account's ML-DSA-87 key, whatever the license's own settings.
    */
   public String checkOutMachine(String machineId, CheckOutOptions options) {
     return checkOut(Arrays.asList("machines", machineId, "actions", "check-out"), options);
@@ -406,7 +405,7 @@ public final class TamgaClient {
   // ----------------------------------------------------------- signing keys
 
   /**
-   * Lists the account's published Ed25519 signing keys, current and retired.
+   * Lists the account's published ML-DSA-87 signing keys, current and retired.
    *
    * <p>This is what makes a key rotation survivable offline. An offline {@code .lic} or {@code
    * .machine} file names the key that signed it in its {@code kid} claim, and a client holding a
@@ -434,10 +433,8 @@ public final class TamgaClient {
    * public key in a release <em>before</em> rotating, and keep retired keys in the set. This
    * method exists for vendor tooling and backends.
    *
-   * <p><b>An empty list is normal, not an error.</b> {@code account_signing_keys} is written only
-   * by the rotation path, which backfills the account's current key on its way through, so an
-   * account that has never rotated has no rows at all and this answers {@code []}. Pin the current
-   * public key rather than treating that as a failure.
+   * <p>Every account publishes its active key from creation, and rotation retires rather than
+   * deletes, so the list is never empty for an account that exists.
    *
    * <p>Only public halves come back: the server's own row type has no field for a private key, so
    * one cannot leak through this route.
@@ -472,7 +469,7 @@ public final class TamgaClient {
    * attacker's own key and let them sign any license. Rotation is handled by shipping the new
    * public key in a release before rotating, and keeping retired keys in the set.
    *
-   * <p>Unusable rows -- a future non-Ed25519 algorithm, a key that does not decode -- are skipped
+   * <p>Unusable rows -- another algorithm, a key that is not an ML-DSA-87 SPKI -- are skipped
    * rather than failing the whole set; {@link SigningKeySet#skippedKeyIds()} names them.
    */
   public SigningKeySet signingKeySet() {
@@ -940,9 +937,8 @@ public final class TamgaClient {
   /**
    * Generates a signed offline proof for a machine over the supplied dataset.
    *
-   * <p>Verify it later with {@code sh.tamga.sdk.proof.OfflineProof} against the same dataset. The
-   * signature covers a canonical, recursively key-sorted rendering, so the dataset must round-trip
-   * byte-identically.
+   * <p>Verify it later with {@code sh.tamga.sdk.proof.OfflineProofV3} against the same dataset. The
+   * proof is {@code v3.<payload>.<signature>}; the dataset is echoed inside the signed payload.
    *
    * <p><b>Always {@code 403} for a license-key credential</b>, the same role gate as
    * {@link #resetHeartbeat} -- and it holds even though that credential carries the
@@ -957,10 +953,8 @@ public final class TamgaClient {
     JsonNode root = transport.postJson(
         Arrays.asList("machines", machineId, "actions", "generate-offline-proof"), body);
     JsonNode proof = root.path("meta").get("proof");
-    JsonNode proofV2 = root.path("meta").get("proof_v2");
     return new OfflineProofResult(Machine.fromResourceNode(root.get("data")),
-        proof == null || proof.isNull() ? null : proof.asText(),
-        proofV2 == null || proofV2.isNull() ? null : proofV2.asText());
+        proof == null || proof.isNull() ? null : proof.asText());
   }
 
   // ------------------------------------------------- components and processes
@@ -1596,9 +1590,12 @@ public final class TamgaClient {
      * Verifies the signature on every validation response ({@code validateByKey}, {@code
      * validateById}, {@code quickValidate}).
      *
-     * <p>The client then sends {@code Tamga-Accept-Signature} with a fresh nonce on each of those
-     * calls and checks the reply against {@code keys} before returning it; a reply that fails is
-     * a {@link sh.tamga.sdk.error.TamgaResponseSignatureException.InvalidException} and is never
+     * <p>The client then sends {@code Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce=...}
+     * with a fresh nonce on each of those calls. The server answers with a {@code meta.signed}
+     * envelope in the body (an ML-DSA-87 signature under the context {@code
+     * tamga/validation-response/v1}); the client verifies it against the key in {@code keys} that
+     * the signature names, and only then decodes the original body it carries. A reply that fails
+     * is a {@link sh.tamga.sdk.error.TamgaResponseSignatureException.InvalidException} and is never
      * returned or cached.
      *
      * <p>With {@code require} set, an unsigned reply is a {@link

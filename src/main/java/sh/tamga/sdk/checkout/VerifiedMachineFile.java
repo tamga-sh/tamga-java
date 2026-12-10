@@ -34,8 +34,8 @@ public final class VerifiedMachineFile {
   }
 
   /**
-   * The key the signature verified under -- always an Ed25519 key, since that is all a key set can
-   * hold. {@link SigningKey#isRetired()} says the file predates the account's last rotation.
+   * The key the signature verified under -- always an ML-DSA-87 key, since that is all a key set
+   * can hold. {@link SigningKey#isRetired()} says the file predates the account's last rotation.
    */
   public SigningKey key() {
     return key;

@@ -14,12 +14,17 @@ import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.error.TamgaApiException;
 import sh.tamga.sdk.model.SigningKey;
+import sh.tamga.sdk.support.MlDsaVectors;
 
 /** {@code GET /v1/accounts/{accountId}/signing-keys} -- the account's published key history. */
 class SigningKeysEndpointTest {
 
-  private static final String ZERO_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-  private static final String SEQUENTIAL_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+  /** The server-produced vector keys, so the set's strict ML-DSA-87 checks accept them. */
+  private static final String ZERO_KEY = MlDsaVectors.publicKeyBase64();
+  private static final String SEQUENTIAL_KEY = MlDsaVectors.otherPublicKeyBase64();
+  private static final String ZERO_KEY_ID = MlDsaVectors.keyId();
+  private static final String SEQUENTIAL_KEY_ID =
+      sh.tamga.sdk.crypto.MlDsa87.keyId(java.util.Base64.getDecoder().decode(SEQUENTIAL_KEY));
 
   private MockWebServer server;
   private TamgaClient client;
@@ -49,7 +54,7 @@ class SigningKeysEndpointTest {
 
   private static String keyResource(String id, String publicKey, String status, String retired) {
     return "{\"type\":\"signing-keys\",\"id\":\"" + id + "\",\"attributes\":{"
-        + "\"algorithm\":\"ed25519\",\"publicKey\":\"" + publicKey + "\",\"status\":\"" + status
+        + "\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"" + publicKey + "\",\"status\":\"" + status
         + "\",\"created\":\"2026-01-01T00:00:00Z\""
         + (retired == null ? "" : ",\"retired\":\"" + retired + "\"") + "}}";
   }
@@ -60,8 +65,8 @@ class SigningKeysEndpointTest {
     // signed it, and dropping them here would reintroduce exactly the defect this route exists to
     // close.
     enqueueJson("{\"data\":["
-        + keyResource("905f28def18eaac0", SEQUENTIAL_KEY, "active", null) + ","
-        + keyResource("51643eac9777b63a", ZERO_KEY, "retired", "2026-06-01T00:00:00Z") + "]}");
+        + keyResource(SEQUENTIAL_KEY_ID, SEQUENTIAL_KEY, "active", null) + ","
+        + keyResource(ZERO_KEY_ID, ZERO_KEY, "retired", "2026-06-01T00:00:00Z") + "]}");
 
     List<SigningKey> keys = client.listSigningKeys();
 
@@ -69,9 +74,9 @@ class SigningKeysEndpointTest {
     assertThat(request.getMethod()).isEqualTo("GET");
     assertThat(request.getTarget()).isEqualTo("/v1/accounts/acct-123/signing-keys");
     assertThat(keys).hasSize(2);
-    assertThat(keys.get(0).keyId()).isEqualTo("905f28def18eaac0");
+    assertThat(keys.get(0).keyId()).isEqualTo(SEQUENTIAL_KEY_ID);
     assertThat(keys.get(0).isRetired()).isFalse();
-    assertThat(keys.get(1).keyId()).isEqualTo("51643eac9777b63a");
+    assertThat(keys.get(1).keyId()).isEqualTo(ZERO_KEY_ID);
     assertThat(keys.get(1).isRetired()).isTrue();
     assertThat(keys.get(1).publicKey()).isEqualTo(ZERO_KEY);
   }
@@ -79,21 +84,21 @@ class SigningKeysEndpointTest {
   @Test
   void signingKeySetIndexesWhatTheRouteReturned() throws Exception {
     enqueueJson("{\"data\":["
-        + keyResource("905f28def18eaac0", SEQUENTIAL_KEY, "active", null) + ","
-        + keyResource("51643eac9777b63a", ZERO_KEY, "retired", "2026-06-01T00:00:00Z") + "]}");
+        + keyResource(SEQUENTIAL_KEY_ID, SEQUENTIAL_KEY, "active", null) + ","
+        + keyResource(ZERO_KEY_ID, ZERO_KEY, "retired", "2026-06-01T00:00:00Z") + "]}");
 
     SigningKeySet set = client.signingKeySet();
 
     assertThat(server.takeRequest().getTarget()).isEqualTo("/v1/accounts/acct-123/signing-keys");
-    assertThat(set.keyIds()).containsExactly("905f28def18eaac0", "51643eac9777b63a");
+    assertThat(set.keyIds()).containsExactly(SEQUENTIAL_KEY_ID, ZERO_KEY_ID);
     assertThat(set.mismatchedKeyIds()).isEmpty();
     assertThat(set.skippedKeyIds()).isEmpty();
   }
 
   @Test
-  void anAccountThatNeverRotatedAnswersAnEmptyListWhichIsNotAnError() throws Exception {
-    // account_signing_keys is written only by the rotation path, so a healthy account that has
-    // never rotated has no rows at all. Treating that as a failure would be wrong.
+  void anEmptyKeyListIsDecodedAsEmptyNotAsAnError() throws Exception {
+    // The set is then empty, and verifying against it reports NoUsableSigningKeyException; the
+    // listing call itself must not fail on it.
     enqueueJson("{\"data\":[]}");
 
     assertThat(client.listSigningKeys()).isEmpty();
@@ -117,7 +122,7 @@ class SigningKeysEndpointTest {
 
   @Test
   void theReturnedListIsUnmodifiable() throws Exception {
-    enqueueJson("{\"data\":[" + keyResource("51643eac9777b63a", ZERO_KEY, "active", null) + "]}");
+    enqueueJson("{\"data\":[" + keyResource(ZERO_KEY_ID, ZERO_KEY, "active", null) + "]}");
 
     List<SigningKey> keys = client.listSigningKeys();
 

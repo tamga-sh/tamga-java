@@ -287,10 +287,8 @@ public class TamgaApiException extends RuntimeException {
    * response was requested: the server never answers unsigned in that case, so this surfaces as
    * a typed error whatever the client's {@code require} setting, never as a silent downgrade.
    *
-   * <p>The server now refuses rather than signing with nothing. Pre-patch servers issued such files
-   * anyway with {@code keyId("")} ({@code e3b0c44298fc1c14}) as the {@code kid}, which the checkout
-   * package's {@code SigningKeyNotPublishedException} still reports for files from that era. Not
-   * retryable: an operator rotates a key in.
+   * <p>The server refuses rather than signing with nothing. Not retryable: an operator rotates a
+   * key in.
    */
   public static final class SigningKeyMissingException extends TamgaApiException {
     private static final long serialVersionUID = 1L;

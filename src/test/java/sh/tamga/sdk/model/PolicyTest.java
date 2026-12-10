@@ -145,7 +145,7 @@ class PolicyTest {
     // The full attribute set a policy can carry, so each accessor is exercised
     // against a real decode rather than left to rot behind an untested getter.
     Policy policy = parse("{\"name\":\"Pro\",\"product_id\":\"prod-1\","
-        + "\"scheme\":\"ED25519_SIGN\",\"max_machines\":5,\"max_cores\":8,"
+        + "\"scheme\":\"ML_DSA_87_SIGN\",\"max_machines\":5,\"max_cores\":8,"
         + "\"max_processes\":16,\"max_users\":4,\"duration\":31536000,"
         + "\"heartbeat_duration\":900,\"check_in_interval\":\"week\","
         + "\"check_in_interval_count\":2,\"overage_strategy\":\"ALLOW_2X_OVERAGE\","
@@ -159,7 +159,7 @@ class PolicyTest {
         + "\"created\":\"2026-08-20T10:00:00Z\",\"updated\":\"2026-08-21T10:00:00Z\","
         + "\"metadata\":{\"tier\":\"gold\"}}");
 
-    assertThat(policy.scheme()).isEqualTo("ED25519_SIGN");
+    assertThat(policy.scheme()).isEqualTo("ML_DSA_87_SIGN");
     assertThat(policy.maxProcesses()).isEqualTo(16);
     assertThat(policy.maxUsers()).isEqualTo(4);
     assertThat(policy.checkInIntervalCount()).isEqualTo(2);

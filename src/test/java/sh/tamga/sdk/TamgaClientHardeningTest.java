@@ -355,14 +355,13 @@ class TamgaClientHardeningTest {
         .nonceSource(() -> nonce).build();
   }
 
+  /** Serves the vector's wire body: the {@code meta.signed} envelope, with no signature header. */
   private void enqueueSigned(JsonNode vector) {
     JsonNode response = vector.get("response");
-    MockResponse.Builder builder = new MockResponse.Builder().code(response.get("status").asInt())
+    server.enqueue(new MockResponse.Builder().code(response.get("status").asInt())
         .addHeader("Content-Type", "application/vnd.api+json")
-        .body(response.get("body").asText());
-    response.get("headers").fields().forEachRemaining(
-        header -> builder.addHeader(header.getKey(), header.getValue().asText()));
-    server.enqueue(builder.build());
+        .body(response.get("envelope").asText())
+        .build());
   }
 
   /** Makes the call the vector describes, with the scope its request body carries. */
@@ -482,7 +481,7 @@ class TamgaClientHardeningTest {
 
     String first = server.takeRequest().getHeaders().get("Tamga-Accept-Signature");
     String second = server.takeRequest().getHeaders().get("Tamga-Accept-Signature");
-    assertThat(first).startsWith("algorithm=\"ed25519\"; nonce=\"");
+    assertThat(first).startsWith("algorithm=\"ml-dsa-87\"; nonce=\"");
     assertThat(first).isNotEqualTo(second);
   }
 
@@ -515,19 +514,25 @@ class TamgaClientHardeningTest {
   }
 
   @Test
-  void generateOfflineProofReturnsProofV2WhenTheServerSendsIt() throws Exception {
+  void generateOfflineProofReturnsTheV3ProofFromMetaProof() throws Exception {
     enqueue("{\"data\":{\"id\":\"m-1\",\"type\":\"machines\",\"attributes\":{}},"
-        + "\"meta\":{\"proof\":\"v1x0.abc\",\"proof_v2\":\"v2.aaa.bbb\"}}");
-    enqueue("{\"data\":{\"id\":\"m-1\",\"type\":\"machines\",\"attributes\":{}},"
-        + "\"meta\":{\"proof\":\"v1x0.abc\"}}");
+        + "\"meta\":{\"proof\":\"v3.aaa.bbb\"}}");
 
-    OfflineProofResult withV2 =
+    OfflineProofResult result =
         builder().build().generateOfflineProof("m-1", Collections.emptyMap());
-    OfflineProofResult old = builder().build().generateOfflineProof("m-1", null);
 
-    assertThat(withV2.proofV2()).isEqualTo("v2.aaa.bbb");
-    assertThat(withV2.proof()).isEqualTo("v1x0.abc");
-    assertThat(old.proofV2()).isNull();
+    assertThat(result.proof()).isEqualTo("v3.aaa.bbb");
+  }
+
+  /** {@code proof_v2} is gone from the server; a stale field must never be read as the proof. */
+  @Test
+  void legacyProofV2FieldIsNeverReadAsTheProof() throws Exception {
+    enqueue("{\"data\":{\"id\":\"m-1\",\"type\":\"machines\",\"attributes\":{}},"
+        + "\"meta\":{\"proof_v2\":\"v2.aaa.bbb\"}}");
+
+    OfflineProofResult result = builder().build().generateOfflineProof("m-1", null);
+
+    assertThat(result.proof()).isNull();
   }
 
   // ------------------------------------------------------------- new 422 server codes
@@ -611,7 +616,6 @@ class TamgaClientHardeningTest {
     OfflineProofResult result = builder().build().generateOfflineProof("m-1", null);
 
     assertThat(result.proof()).isNull();
-    assertThat(result.proofV2()).isNull();
   }
 
   @Test
@@ -630,20 +634,42 @@ class TamgaClientHardeningTest {
 
   // ------------------------------------------------------------- server error mapping (section E)
 
+  /**
+   * The signed bytes travel inside the body as base64, so a transport-level content-coding no
+   * longer changes what the digest covers: a gzip-compressed signed reply verifies.
+   */
   @Test
-  void everyRequestAsksForTheIdentityEncodingSoTheDigestCoversTheBytesReceived() throws Exception {
-    enqueue(validation(PRODUCT, "VALID", true));
-    enqueue(validation(PRODUCT, "VALID", true));
-    server.enqueue(new MockResponse.Builder().code(200).body("PEM").build());
-
-    TamgaClient client = builder().build();
-    client.validateByKey("K");
-    client.quickValidate("lic-1");
-    client.checkOutLicense("lic-1", null);
-
-    for (int i = 0; i < 3; i++) {
-      assertThat(server.takeRequest().getHeaders().get("Accept-Encoding")).isEqualTo("identity");
+  void compressedSignedReplyStillVerifies() throws Exception {
+    JsonNode vector = SIGNING.get("cases").get(0);
+    okio.Buffer gzipped = new okio.Buffer();
+    try (okio.BufferedSink sink = okio.Okio.buffer(new okio.GzipSink(gzipped))) {
+      sink.writeUtf8(vector.get("response").get("envelope").asText());
     }
+    server.enqueue(new MockResponse.Builder().code(200)
+        .addHeader("Content-Type", "application/vnd.api+json")
+        .addHeader("Content-Encoding", "gzip")
+        .body(gzipped)
+        .build());
+
+    Object result = callLikeTheVector(signingClient(vector, true), vector);
+
+    assertThat(((ValidationResult) result).valid()).isTrue();
+  }
+
+  /** An envelope that fails is an error even when signatures are not required: never passed on. */
+  @Test
+  void forgedEnvelopeIsRejectedEvenWhenSignaturesAreOptional() throws Exception {
+    JsonNode vector = null;
+    for (JsonNode candidate : SIGNING.get("cases")) {
+      if ("tampered_body_valid_flipped".equals(candidate.get("name").asText())) {
+        vector = candidate;
+      }
+    }
+    enqueueSigned(vector);
+    JsonNode tampered = vector;
+
+    assertThatThrownBy(() -> callLikeTheVector(signingClient(tampered, false), tampered))
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
   }
 
   @Test

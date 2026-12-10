@@ -283,7 +283,8 @@ public final class Transport {
 
   /**
    * As {@link #postJson}, for a validation endpoint: when response signing is configured the
-   * request asks for a signature and the reply is verified before it is decoded.
+   * request asks for a signature, and the reply's {@code meta.signed} envelope is verified and
+   * unwrapped before anything is decoded from it.
    */
   JsonNode postJsonVerified(List<String> segments, Object body) {
     return verifiedJson("POST", segments, null, body);
@@ -302,24 +303,25 @@ public final class Transport {
     Sent sent = sendTracked(method, segments, query, body, CONTENT_TYPE_JSON_API, true, true);
     try (Response response = sent.response) {
       throwIfError(response);
-      byte[] bytes = bodyBytes(response);
-      verifySignature(response, sent, bytes);
-      return decodeJson(bytes);
+      return decodeJson(verifiedBody(response, sent, bodyBytes(response)));
     }
   }
 
-  private void verifySignature(Response response, Sent sent, byte[] bytes) {
-    String signatureInput = response.header("Signature-Input");
-    String signature = response.header("Signature");
-    if (!ResponseSignatureVerifier.isSigned(signatureInput, signature)) {
+  /**
+   * Returns the body the endpoint would have sent unsigned: the verified contents of a {@code
+   * meta.signed} envelope, or -- only when signatures are not required -- an unsigned reply as it
+   * came. A body that claims to be an envelope and fails verification is an error, never passed
+   * through.
+   */
+  private byte[] verifiedBody(Response response, Sent sent, byte[] bytes) {
+    if (!ResponseSignatureVerifier.isSignedEnvelope(bytes)) {
       if (signing.require) {
         throw new TamgaResponseSignatureException.MissingException();
       }
-      return;
+      return bytes;
     }
-    ResponseSignatureVerifier.verify(signing.keys, sent.method, sent.path, sent.requestBody,
-        sent.nonce, response.code(), response.header("Content-Digest"), signatureInput, signature,
-        bytes);
+    return ResponseSignatureVerifier.verify(signing.keys, sent.method, sent.path,
+        sent.requestBody, sent.nonce, response.code(), bytes);
   }
 
   JsonNode getJson(List<String> segments, Map<String, String> query) {
@@ -481,10 +483,6 @@ public final class Transport {
 
     requestBuilder.method(method, requestBody);
     requestBuilder.header("Accept", accept);
-    // Without this OkHttp adds "Accept-Encoding: gzip" itself and decompresses transparently, so
-    // the bytes this client hashes for a signed response would not be the bytes the server sent.
-    // The server signs responses with no content-coding; ask for exactly that.
-    requestBuilder.header("Accept-Encoding", "identity");
     requestBuilder.header("User-Agent", userAgent);
     requestBuilder.header("Tamga-Version", sanitizeVersion(apiVersion));
     if (otp != null && !otp.isEmpty()) {

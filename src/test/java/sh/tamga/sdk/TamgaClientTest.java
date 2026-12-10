@@ -499,7 +499,7 @@ class TamgaClientTest {
   void checkOutMachineCanUseTheEnvelopedPostVariant() throws Exception {
     enqueueJson("{\"data\":{\"id\":\"mf-1\",\"type\":\"machine-files\",\"attributes\":"
         + "{\"certificate\":\"-----BEGIN MACHINE FILE-----\\nxyz\\n-----END MACHINE FILE-----\","
-        + "\"algorithm\":\"aes-256-gcm+ed25519\"}}}");
+        + "\"algorithm\":\"aes-256-gcm+ml-dsa-87\"}}}");
 
     String pem = client.checkOutMachine("mach-1",
         CheckOutOptions.defaults().withUsePost(true).withEncrypt(true));

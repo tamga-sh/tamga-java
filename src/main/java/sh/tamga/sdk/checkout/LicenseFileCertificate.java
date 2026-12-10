@@ -16,15 +16,15 @@ final class LicenseFileCertificate {
   final String enc;
 
   /**
-   * Base64-encoded Ed25519 signature, computed over the ASCII/UTF-8 bytes of {@link #enc}'s
-   * base64 string itself, not the decoded payload bytes.
+   * Base64-encoded ML-DSA-87 signature (4627 bytes), computed over the ASCII/UTF-8 bytes of {@link
+   * #enc}'s base64 string itself, not the decoded payload bytes.
    */
   final String sig;
 
   /**
-   * Algorithm identifier -- exactly {@code "base64+ed25519+v2"} (plain) or {@code
-   * "aes-256-gcm+ed25519+v2"} (encrypted). The {@code +v2} suffix is required: {@link
-   * LicenseFile#verify} rejects anything else, which is what closes the door on pre-v2 files.
+   * Algorithm identifier -- exactly {@code "base64+ml-dsa-87"} (plain) or {@code
+   * "aes-256-gcm+ml-dsa-87"} (encrypted). {@link LicenseFile#verify} rejects anything else, which
+   * is what closes the door on every file an older server issued.
    */
   final String alg;
 

@@ -48,22 +48,6 @@ class SigningKeyExceptionTest {
   }
 
   @Test
-  void theUnpublishedSentinelIsCaughtByEitherType() {
-    // Deliberately a subclass: a caller who only wants "not a forgery" keeps one catch, while a
-    // caller who has to tell support which of the two it is can catch the narrower type.
-    TamgaCheckoutException.SigningKeyNotPublishedException error =
-        new TamgaCheckoutException.SigningKeyNotPublishedException("e3b0c44298fc1c14",
-            Collections.singletonList("1111111111111111"));
-
-    assertThat(error).isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class);
-    assertThat(error).isInstanceOf(TamgaCheckoutException.class);
-    assertThat(error.keyId()).isEqualTo("e3b0c44298fc1c14");
-    assertThat(error.availableKeyIds()).containsExactly("1111111111111111");
-    assertThat(error.getMessage()).contains("EMPTY public key")
-        .contains("will not help");
-  }
-
-  @Test
   void noUsableKeyNamesWhatWasPresentButUnusable() {
     TamgaCheckoutException.NoUsableSigningKeyException listed =
         new TamgaCheckoutException.NoUsableSigningKeyException(

@@ -6,26 +6,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.security.SecureRandom;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
-import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.crypto.Hkdf;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.HeartbeatStatus;
 import sh.tamga.sdk.model.LicenseScheme;
 import sh.tamga.sdk.model.Machine;
 import sh.tamga.sdk.support.CheckoutFixture;
+import sh.tamga.sdk.support.MlDsaKey;
 
 class MachineFileTest {
 
   /** Year 2286 -- past any {@code exp} these hand-built payloads carry. */
   private static final long FAR_FUTURE_UNIX_SECONDS = 10_000_000_000L;
 
-  private static Ed25519PrivateKeyParameters generateEd25519Key() {
-    return new Ed25519PrivateKeyParameters(new SecureRandom());
+  private static MlDsaKey generateKey() {
+    return MlDsaKey.generate();
   }
 
   private static KeyPair generateP256KeyPair() throws Exception {
@@ -34,111 +33,117 @@ class MachineFileTest {
     return generator.generateKeyPair();
   }
 
-  private static KeyPair generateRsaKeyPair() throws Exception {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-    generator.initialize(2048);
-    return generator.generateKeyPair();
+  @Test
+  void verifySucceedsForValidMlDsaSignedFile() {
+    MlDsaKey key = generateKey();
+    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
+    String enc = CheckoutFixture.plainEnc(json);
+    String sig = CheckoutFixture.signMachine(enc, key);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
+
+    MachineFile file = MachineFile.parse(pem);
+    byte[] publicKey = key.publicKey();
+
+    assertThat(file.verify(LicenseScheme.ML_DSA_87_SIGN, publicKey)).isTrue();
   }
 
   @Test
-  void verifySucceedsForValidEd25519SignedFile() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+  void verifyReturnsFalseForWrongPublicKey() {
+    MlDsaKey key = generateKey();
+    MlDsaKey other = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, key),
+        CheckoutFixture.alg(false));
 
+    assertThat(MachineFile.parse(pem).verify(LicenseScheme.ML_DSA_87_SIGN, other.publicKey()))
+        .isFalse();
+  }
+
+  /** A P-256 key from before the migration is not an ML-DSA-87 key and verifies nothing. */
+  @Test
+  void verifyReturnsFalseForP256PublicKey() throws Exception {
+    KeyPair p256 = generateP256KeyPair();
+    MlDsaKey key = generateKey();
+    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
+    String enc = CheckoutFixture.plainEnc(json);
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, key),
+        CheckoutFixture.alg(false));
+
+    assertThat(MachineFile.parse(pem)
+        .verify(LicenseScheme.ML_DSA_87_SIGN, p256.getPublic().getEncoded())).isFalse();
+  }
+
+  /** A NULL scheme is the server's spelling of the default, so the guard lets it through. */
+  @Test
+  void verifyTreatsNullSchemeAsTheMlDsaDefault() {
+    MlDsaKey key = generateKey();
+    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
+    String enc = CheckoutFixture.plainEnc(json);
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, key),
+        CheckoutFixture.alg(false));
+
+    assertThat(MachineFile.parse(pem).verify(null, key.publicKey())).isTrue();
+  }
+
+  /**
+   * Every scheme other than ML-DSA-87 -- a removed one, or one this SDK does not know -- is refused
+   * with an error, never verified and never read as the default.
+   */
+  @Test
+  void verifyThrowsForAnySchemeOtherThanMlDsa87() {
+    MlDsaKey key = generateKey();
+    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
+    String enc = CheckoutFixture.plainEnc(json);
+    String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, key),
+        CheckoutFixture.alg(false));
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    byte[] publicKey = key.publicKey();
 
-    assertThat(file.verify(LicenseScheme.ED25519_SIGN, publicKey)).isTrue();
+    assertThatThrownBy(() -> file.verify(LicenseScheme.UNKNOWN, publicKey))
+        .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
+    assertThatThrownBy(() -> file.verify(LicenseScheme.fromWireValue("ED25519_SIGN"), publicKey))
+        .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
+    assertThatThrownBy(() -> file.verify(LicenseScheme.fromWireValue("RSA_2048_JWT_RS256"),
+        publicKey)).isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
+  }
+
+  /** The alg is matched exactly; every earlier algorithm and any variant are refused. */
+  @Test
+  void verifyThrowsForAnyAlgOtherThanTheTwoMlDsaForms() {
+    MlDsaKey key = generateKey();
+    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
+    String enc = CheckoutFixture.plainEnc(json);
+    String sig = CheckoutFixture.signMachine(enc, key);
+    byte[] publicKey = key.publicKey();
+
+    for (String alg : new String[] {"base64+ed25519+v2", "base64+ecdsa-p256+v2",
+        "aes-256-gcm+ecdsa-p256+v2", "base64+rsa-sha256+v2", "base64+rsa-pss-sha256+v2",
+        "base64+ecdsa-p384-sha384+v2", "aes-256-gcm+ecdsa-p384-sha384+v2", "base64+ecdsa-p384",
+        "base64+ecdsa-p384-sha384", "base64+ml-dsa-87+v2", "BASE64+ML-DSA-87", "base64+ml-dsa-65",
+        "ml-dsa-87", "", "garbage"}) {
+      MachineFile file = MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, alg));
+
+      assertThatThrownBy(() -> file.verify(LicenseScheme.ML_DSA_87_SIGN, publicKey)).as(alg)
+          .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class);
+    }
   }
 
   @Test
-  void verifySucceedsForValidEcdsaP256SignedFile() throws Exception {
-    KeyPair keyPair = generateP256KeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ecdsaSign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ecdsa-p256+v2");
+  void signatureOfTheWrongLengthDoesNotVerify() {
+    MlDsaKey key = generateKey();
+    String enc = CheckoutFixture.plainEnc(CheckoutFixture.machinePayloadJson("fp-abc123"));
+    byte[] signature = key.sign(enc.getBytes(StandardCharsets.UTF_8),
+        MlDsa87.Context.MACHINE_FILE);
 
-    MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = keyPair.getPublic().getEncoded();
+    for (int length : new int[] {64, 96, 4626, 4628}) {
+      String sig = Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(signature, length));
+      MachineFile file = MachineFile.parse(
+          CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false)));
 
-    assertThat(file.verify(LicenseScheme.ECDSA_P256_SIGN, publicKey)).isTrue();
-  }
-
-  @Test
-  void verifySucceedsForValidRsaPkcs1SignedFile() throws Exception {
-    KeyPair keyPair = generateRsaKeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.rsaPkcs1Sign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+rsa-sha256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = keyPair.getPublic().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_SIGN, publicKey)).isTrue();
-  }
-
-  @Test
-  void verifySucceedsForValidRsaPssSignedFile() throws Exception {
-    KeyPair keyPair = generateRsaKeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.rsaPssSign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+rsa-pss-sha256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = keyPair.getPublic().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_PSS_SIGN, publicKey)).isTrue();
-  }
-
-  @Test
-  void verifyReturnsFalseForEcdsaP256SignedFileWithWrongPublicKey() throws Exception {
-    KeyPair keyPair = generateP256KeyPair();
-    KeyPair otherKeyPair = generateP256KeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ecdsaSign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ecdsa-p256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] wrongPublicKey = otherKeyPair.getPublic().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.ECDSA_P256_SIGN, wrongPublicKey)).isFalse();
-  }
-
-  @Test
-  void verifyReturnsFalseForRsaPkcs1SignedFileWithWrongPublicKey() throws Exception {
-    KeyPair keyPair = generateRsaKeyPair();
-    KeyPair otherKeyPair = generateRsaKeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.rsaPkcs1Sign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+rsa-sha256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] wrongPublicKey = otherKeyPair.getPublic().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_SIGN, wrongPublicKey)).isFalse();
-  }
-
-  @Test
-  void verifyReturnsFalseForRsaPssSignedFileWithWrongPublicKey() throws Exception {
-    KeyPair keyPair = generateRsaKeyPair();
-    KeyPair otherKeyPair = generateRsaKeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.rsaPssSign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+rsa-pss-sha256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] wrongPublicKey = otherKeyPair.getPublic().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_PSS_SIGN, wrongPublicKey)).isFalse();
+      assertThat(file.verify(LicenseScheme.ML_DSA_87_SIGN, key.publicKey())).as("" + length)
+          .isFalse();
+    }
   }
 
   /**
@@ -150,35 +155,32 @@ class MachineFileTest {
    */
   @Test
   void verifyFailsWhenSignatureWasComputedOverDecodedBytesNotEncsBase64StringBytes() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
     String enc = CheckoutFixture.plainEnc(json);
 
     // Deliberately sign the DECODED bytes (json) instead of enc's string bytes.
-    Ed25519Signer signer = new Ed25519Signer();
-    signer.init(true, key);
-    signer.update(json, 0, json.length);
-    String sig = Base64.getEncoder().encodeToString(signer.generateSignature());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = Base64.getEncoder().encodeToString(key.sign(json, MlDsa87.Context.MACHINE_FILE));
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    byte[] publicKey = key.publicKey();
 
-    assertThat(file.verify(LicenseScheme.ED25519_SIGN, publicKey)).isFalse();
+    assertThat(file.verify(LicenseScheme.ML_DSA_87_SIGN, publicKey)).isFalse();
   }
 
   @Test
   void verifyAndDecryptDecodesEveryMachineField() {
-    Ed25519PrivateKeyParameters signingKey = generateEd25519Key();
+    MlDsaKey signingKey = generateKey();
     String fingerprint = "full-fields-fingerprint";
     byte[] json = CheckoutFixture.fullMachinePayloadJson(fingerprint);
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, signingKey);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, signingKey);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = signingKey.generatePublicKey().getEncoded();
-    Machine machine = file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    byte[] publicKey = signingKey.publicKey();
+    Machine machine = file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused-for-plain", fingerprint);
 
     assertThat(machine.id()).isEqualTo("mach_123");
@@ -194,66 +196,17 @@ class MachineFileTest {
   }
 
   @Test
-  void verifyTreatsNoneSchemeSameAsEd25519() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
-
-    assertThat(file.verify(LicenseScheme.NONE, publicKey)).isTrue();
-  }
-
-  /**
-   * GOTCHA regression: RSA_2048_JWT_RS256 must be explicitly rejected, never silently routed to
-   * another RSA verifier -- the algorithm-confusion risk this SDK family's own docs call out
-   * repeatedly.
-   */
-  @Test
-  void verifyThrowsForJwtRs256SchemeNeverAttemptingVerification() throws Exception {
-    KeyPair keyPair = generateRsaKeyPair();
-    byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
-    String enc = CheckoutFixture.plainEnc(json);
-    // Even a validly-signed PKCS1 signature must not slip through under the JWT scheme.
-    String sig = CheckoutFixture.rsaPkcs1Sign(enc, keyPair.getPrivate());
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+rsa-sha256+v2");
-
-    MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = keyPair.getPublic().getEncoded();
-
-    assertThatThrownBy(() -> file.verify(LicenseScheme.RSA_2048_JWT_RS256, publicKey))
-        .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
-  }
-
-  /**
-   * The alg cross-check's own half of that guarantee, reached directly because {@link
-   * MachineFile#verify} refuses the scheme before it ever gets here. The server emits the same
-   * {@code rsa-sha256} suffix for {@code RSA_2048_PKCS1_SIGN} and {@code RSA_2048_JWT_RS256}, so
-   * the one thing this table must never do is map the JWT scheme onto that suffix and quietly
-   * agree with a PKCS#1 file's alg.
-   */
-  @Test
-  void algCrossCheckRefusesJwtRs256RatherThanMappingItOntoRsaSha256() {
-    assertThatThrownBy(
-        () -> MachineFileAlg.parse("base64+rsa-sha256+v2", LicenseScheme.RSA_2048_JWT_RS256))
-        .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
-  }
-
-  @Test
   void verifyAndDecryptReturnsMachineForValidPlainFile() {
-    Ed25519PrivateKeyParameters signingKey = generateEd25519Key();
+    MlDsaKey signingKey = generateKey();
     String fingerprint = "plain-fingerprint-xyz";
     byte[] json = CheckoutFixture.machinePayloadJson(fingerprint);
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, signingKey);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, signingKey);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = signingKey.generatePublicKey().getEncoded();
-    Machine machine = file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    byte[] publicKey = signingKey.publicKey();
+    Machine machine = file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused-for-plain", fingerprint);
 
     assertThat(machine.id()).isEqualTo("mach_123");
@@ -262,36 +215,36 @@ class MachineFileTest {
 
   @Test
   void verifyAndDecryptThrowsSignatureVerificationExceptionForWrongPublicKey() {
-    Ed25519PrivateKeyParameters signingKey = generateEd25519Key();
-    Ed25519PrivateKeyParameters otherKey = generateEd25519Key();
+    MlDsaKey signingKey = generateKey();
+    MlDsaKey otherKey = generateKey();
     String fingerprint = "fp-abc123";
     byte[] json = CheckoutFixture.machinePayloadJson(fingerprint);
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, signingKey);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, signingKey);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] wrongPublicKey = otherKey.generatePublicKey().getEncoded();
+    byte[] wrongPublicKey = otherKey.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, wrongPublicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, wrongPublicKey,
         "unused-for-plain", fingerprint))
         .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
   @Test
   void verifyAndDecryptReturnsMachineForValidEncryptedFile() {
-    Ed25519PrivateKeyParameters signingKey = generateEd25519Key();
+    MlDsaKey signingKey = generateKey();
     String licenseKey = "TAMGA-LICENSE-KEY";
     String fingerprint = "machine-fingerprint-xyz";
     byte[] aesKey = Hkdf.deriveMachineFileKey(licenseKey, fingerprint);
     byte[] json = CheckoutFixture.machinePayloadJson(fingerprint);
     String enc = CheckoutFixture.machineEncryptedEnc(json, aesKey);
-    String sig = CheckoutFixture.ed25519Sign(enc, signingKey);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "aes-256-gcm+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, signingKey);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(true));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = signingKey.generatePublicKey().getEncoded();
-    Machine machine = file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey, licenseKey,
+    byte[] publicKey = signingKey.publicKey();
+    Machine machine = file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey, licenseKey,
         fingerprint);
 
     assertThat(machine.id()).isEqualTo("mach_123");
@@ -305,19 +258,19 @@ class MachineFileTest {
    */
   @Test
   void verifyAndDecryptThrowsDecryptionExceptionForWrongFingerprintOnEncryptedFile() {
-    Ed25519PrivateKeyParameters signingKey = generateEd25519Key();
+    MlDsaKey signingKey = generateKey();
     String licenseKey = "TAMGA-LICENSE-KEY";
     String realFingerprint = "real-fingerprint";
     byte[] aesKey = Hkdf.deriveMachineFileKey(licenseKey, realFingerprint);
     byte[] json = CheckoutFixture.machinePayloadJson(realFingerprint);
     String enc = CheckoutFixture.machineEncryptedEnc(json, aesKey);
-    String sig = CheckoutFixture.ed25519Sign(enc, signingKey);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "aes-256-gcm+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, signingKey);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(true));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = signingKey.generatePublicKey().getEncoded();
+    byte[] publicKey = signingKey.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         licenseKey, "wrong-fingerprint"))
         .isInstanceOf(TamgaCheckoutException.DecryptionException.class);
   }
@@ -354,42 +307,43 @@ class MachineFileTest {
 
   @Test
   void verifyReturnsFalseForMalformedBase64Signature() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
-    String pem = CheckoutFixture.wrapMachinePem("AA==", "not valid base64!!!", "base64+ed25519+v2");
+    MlDsaKey key = generateKey();
+    String pem = CheckoutFixture.wrapMachinePem("AA==", "not valid base64!!!",
+        CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    byte[] publicKey = key.publicKey();
 
-    assertThat(file.verify(LicenseScheme.ED25519_SIGN, publicKey)).isFalse();
+    assertThat(file.verify(LicenseScheme.ML_DSA_87_SIGN, publicKey)).isFalse();
   }
 
   @Test
   void verifyAndDecryptThrowsForMalformedEncBase64() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     String enc = "not valid base64!!!";
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, key);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    byte[] publicKey = key.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused", "unused"))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
   }
 
   @Test
   void verifyAndDecryptThrowsForMalformedPayloadJson() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     byte[] notResourceJson = "not resource json".getBytes(StandardCharsets.UTF_8);
     String enc = Base64.getEncoder().encodeToString(notResourceJson);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
+    String sig = CheckoutFixture.signMachine(enc, key);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
 
     MachineFile file = MachineFile.parse(pem);
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    byte[] publicKey = key.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused", "unused"))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
   }
@@ -403,8 +357,8 @@ class MachineFileTest {
    */
   @Test
   void verifyAndDecryptThrowsForStructurallyInvalidEncryptedPayload() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+    MlDsaKey key = generateKey();
+    byte[] publicKey = key.publicKey();
     String twelveBytes = Base64.getEncoder().encodeToString(new byte[12]);
     String[] malformed = {
         Base64.getEncoder().encodeToString(new byte[64]),
@@ -416,10 +370,10 @@ class MachineFileTest {
     };
 
     for (String enc : malformed) {
-      String sig = CheckoutFixture.ed25519Sign(enc, key);
+      String sig = CheckoutFixture.signMachine(enc, key);
       MachineFile file = MachineFile.parse(
-          CheckoutFixture.wrapMachinePem(enc, sig, "aes-256-gcm+ed25519+v2"));
-      assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+          CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(true)));
+      assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
           "unused", "unused"))
           .describedAs("enc '%s' must be rejected", enc)
           .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
@@ -448,7 +402,7 @@ class MachineFileTest {
     assertThat(Base64Codec.decodeOrNull("AAAAAAAAAAAAAAAA.AAAA")).isNull();
     assertThat(Base64Codec.decodeOrNull("AAAA AAAA")).isNull();
 
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     byte[] aesKey = Hkdf.deriveMachineFileKey("TAMGA-LICENSE-KEY", "fp-abc123");
     byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123");
     String valid = CheckoutFixture.machineEncryptedEnc(json, aesKey);
@@ -457,13 +411,13 @@ class MachineFileTest {
     // hand back plaintext, so reaching anything other than a format error means the decoder went
     // lenient.
     String enc = valid.substring(0, separator + 3) + "*" + valid.substring(separator + 3);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
+    String sig = CheckoutFixture.signMachine(enc, key);
 
     MachineFile file =
-        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, "aes-256-gcm+ed25519+v2"));
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(true)));
+    byte[] publicKey = key.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "TAMGA-LICENSE-KEY", "fp-abc123"))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
   }
@@ -474,17 +428,17 @@ class MachineFileTest {
    */
   @Test
   void verifyAndDecryptThrowsForPayloadWithNoSignedClaims() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     byte[] noClaims = ("{\"data\":{\"id\":\"mach_123\",\"type\":\"machines\",\"attributes\":{"
         + "\"fingerprint\":\"fp-abc123\"}}}").getBytes(StandardCharsets.UTF_8);
     String enc = CheckoutFixture.plainEnc(noClaims);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
+    String sig = CheckoutFixture.signMachine(enc, key);
 
     MachineFile file =
-        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2"));
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false)));
+    byte[] publicKey = key.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused", "unused"))
         .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
   }
@@ -495,15 +449,15 @@ class MachineFileTest {
    */
   @Test
   void verifyWithClaimsAcceptsFilesThatCarryNoExpiry() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123", null);
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
+    String sig = CheckoutFixture.signMachine(enc, key);
 
     MachineFile file =
-        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2"));
-    Machine.MachineWithClaims result = file.verifyWithClaims(LicenseScheme.ED25519_SIGN,
-        key.generatePublicKey().getEncoded(), "unused", "fp-abc123", FAR_FUTURE_UNIX_SECONDS);
+        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false)));
+    Machine.MachineWithClaims result = file.verifyWithClaims(LicenseScheme.ML_DSA_87_SIGN,
+        key.publicKey(), "unused", "fp-abc123", FAR_FUTURE_UNIX_SECONDS);
 
     assertThat(result.claims().expiresAt()).isNull();
     assertThat(result.claims().issuedAt()).isEqualTo(1767225600L);
@@ -518,17 +472,17 @@ class MachineFileTest {
    */
   @Test
   void verifyAndDecryptEnforcesExpiryAgainstTheSystemClock() {
-    Ed25519PrivateKeyParameters key = generateEd25519Key();
+    MlDsaKey key = generateKey();
     long longExpired = 1_000_000_000L;
     byte[] json = CheckoutFixture.machinePayloadJson("fp-abc123", longExpired);
     String enc = CheckoutFixture.plainEnc(json);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
+    String sig = CheckoutFixture.signMachine(enc, key);
 
     MachineFile file =
-        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2"));
-    byte[] publicKey = key.generatePublicKey().getEncoded();
+        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false)));
+    byte[] publicKey = key.publicKey();
 
-    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ED25519_SIGN, publicKey,
+    assertThatThrownBy(() -> file.verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN, publicKey,
         "unused", "fp-abc123"))
         .isInstanceOf(TamgaCheckoutException.LicenseFileExpiredException.class)
         .hasMessageContaining(String.valueOf(longExpired));
@@ -547,5 +501,32 @@ class MachineFileTest {
       assertThatThrownBy(() -> MachineFile.validateTtl(invalid))
           .isInstanceOf(TamgaCheckoutException.TtlInvalidException.class);
     }
+  }
+
+  // ------------------------------------------- the caller's kind picks the context, not the file
+
+  /**
+   * A genuine licence file -- same key, valid signature -- handed to the machine-file reader. As
+   * it is, its {@code BEGIN LICENSE FILE} label is refused; relabelled, the signature was made
+   * under {@code tamga/license-file/v1} and fails under {@code tamga/machine-file/v1}.
+   */
+  @Test
+  void genuineLicenceFileIsRejectedByTheMachineFileReader() {
+    MlDsaKey key = generateKey();
+    String enc = CheckoutFixture.plainEnc(
+        CheckoutFixture.licensePayloadJson("K", null, key.keyId()));
+    String sig = CheckoutFixture.signLicense(enc, key);
+
+    assertThatThrownBy(() -> MachineFile.parse(
+        CheckoutFixture.wrapLicensePem(enc, sig, CheckoutFixture.alg(false))))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
+
+    MachineFile relabelled =
+        MachineFile.parse(CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false)));
+    assertThat(relabelled.verify(LicenseScheme.ML_DSA_87_SIGN, key.publicKey())).isFalse();
+    assertThatThrownBy(() -> relabelled.verifyWithClaims(
+        SigningKeySet.ofPublicKeys(Base64.getEncoder().encodeToString(key.publicKey())), "K",
+        "fp", FAR_FUTURE_UNIX_SECONDS))
+        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 }

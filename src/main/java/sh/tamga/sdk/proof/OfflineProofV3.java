@@ -11,16 +11,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.TamgaJsonMapper;
 
 /**
- * Verifies a v2 offline proof: {@code v2.<payload>.<signature>}, Ed25519, with a signed issue
- * time, license state and the machine it was minted for.
+ * Verifies a v3 offline proof: {@code v3.<payload>.<signature>}, a pure ML-DSA-87 signature (4627
+ * bytes, base64url) under the FIPS 204 context {@code tamga/offline-proof/v3} ({@link
+ * MlDsa87.Context#OFFLINE_PROOF}), with a signed issue time, license state and the machine it was
+ * minted for. It is the only proof the server issues; the earlier {@code v1x0.} (RSA) and {@code
+ * v2.} (Ed25519) forms were removed with their algorithms and are refused here as unrecognised.
+ * A licence-file, machine-file or validation-response signature never verifies as a proof, even
+ * over the same bytes, because each is made under its own context.
  *
- * <p>Unlike the v1x0 proof ({@link OfflineProof}), which signs only an account, machine and
- * dataset and so verifies forever, a v2 proof can be refused for being old, for being issued in
- * the future, and for belonging to another product's license. Prefer it.
+ * <p>A proof can be refused for being old, for being issued in the future, and for belonging to
+ * another product's license.
  *
  * <p>The signature covers the ASCII bytes of the middle segment, so it is verified <b>before</b>
  * that segment is decoded. Checks then run in a fixed order: format, signature, parse, version,
@@ -30,19 +35,20 @@ import sh.tamga.sdk.model.TamgaJsonMapper;
  * <p>To make a proof single-use, put a nonce of your own in {@code dataset} when requesting it and
  * require the same dataset here ({@link Expected.Builder#dataset}).
  */
-public final class OfflineProofV2 {
+public final class OfflineProofV3 {
 
-  /** The prefix every v2 proof starts with. */
-  public static final String VERSION_PREFIX = "v2.";
+  /** The prefix every v3 proof starts with. */
+  public static final String VERSION_PREFIX = "v3.";
 
   /** Pass as {@code maxAge} to accept a proof of any age. An explicit choice, never a default. */
   public static final Duration UNLIMITED = Duration.ofSeconds(Long.MAX_VALUE / 4);
 
   private static final long FUTURE_TOLERANCE_SECONDS = 60L;
   private static final Pattern SEGMENT = Pattern.compile("^[A-Za-z0-9_-]+$");
-  private static final int EXPECTED_SIGNATURE_LENGTH = 64;
+  private static final int EXPECTED_SIGNATURE_LENGTH = MlDsa87.SIGNATURE_LENGTH;
+  private static final int PROOF_VERSION = 3;
 
-  private OfflineProofV2() {
+  private OfflineProofV3() {
   }
 
   /** What the caller knows to be true of the proof it expects. */
@@ -152,7 +158,7 @@ public final class OfflineProofV2 {
   /**
    * Verifies {@code proof}.
    *
-   * @param proof the {@code meta.proof_v2} value
+   * @param proof the {@code meta.proof} value
    * @param keys the trusted keys; compile the account's public key into your build
    * @param expected what the proof must be about
    * @param maxAge the oldest acceptable proof; {@link #UNLIMITED} to accept any age. Required, so
@@ -165,7 +171,7 @@ public final class OfflineProofV2 {
       Duration maxAge, long nowUnixSeconds) {
     Objects.requireNonNull(keys, "keys");
     Objects.requireNonNull(expected, "expected");
-    Objects.requireNonNull(maxAge, "maxAge (use OfflineProofV2.UNLIMITED to accept any age)");
+    Objects.requireNonNull(maxAge, "maxAge (use OfflineProofV3.UNLIMITED to accept any age)");
     if (proof == null) {
       throw new TamgaCheckoutException.OfflineFileFormatException("The offline proof is null.");
     }
@@ -174,16 +180,17 @@ public final class OfflineProofV2 {
     if (parts.length != 3 || !VERSION_PREFIX.equals(parts[0] + ".")
         || !SEGMENT.matcher(parts[1]).matches() || !SEGMENT.matcher(parts[2]).matches()) {
       throw new TamgaCheckoutException.OfflineFileFormatException(
-          "The offline proof is not of the form v2.<payload>.<signature>.");
+          "The offline proof is not of the form v3.<payload>.<signature>.");
     }
     byte[] signature = decodeBase64Url(parts[2]);
     if (signature.length != EXPECTED_SIGNATURE_LENGTH
-        || !keys.verifiesWithAnyKey(parts[1].getBytes(StandardCharsets.US_ASCII), signature)) {
+        || !keys.verifiesWithAnyKey(parts[1].getBytes(StandardCharsets.US_ASCII), signature,
+            MlDsa87.Context.OFFLINE_PROOF)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
 
     JsonNode payload = parsePayload(parts[1]);
-    if (payload.path("v").asInt(0) != 2) {
+    if (payload.path("v").asInt(0) != PROOF_VERSION) {
       throw new TamgaCheckoutException.UnsupportedAlgorithmException(
           "Unsupported offline proof version.");
     }

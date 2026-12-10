@@ -5,12 +5,12 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import sh.tamga.sdk.crypto.Ed25519;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.SigningKey;
 
 /**
- * The Ed25519 keys an offline file is allowed to have been signed by, indexed by the {@code kid}
+ * The ML-DSA-87 keys an offline file is allowed to have been signed by, indexed by the {@code kid}
  * its claims name.
  *
  * <p><b>The problem this closes.</b> Verifying against one embedded public key collapses two
@@ -32,22 +32,15 @@ import sh.tamga.sdk.model.SigningKey;
  * authentic under anything held, and the only remaining question is which error to report. Its
  * value picks an error label and is used for nothing else; it can never introduce a key.
  *
- * <p>That ordering has a second payoff. A file whose {@code kid} is {@link
- * Ed25519#UNPUBLISHED_ACCOUNT_KEY_ID} -- issued by an account whose public-key column was never
- * populated -- names no resolvable key at all, yet is genuinely signed. Selecting by {@code kid}
- * would fail on it even with the right key in hand; trying the keys first verifies it normally.
- *
  * <p>There is deliberately no "try every key, then accept the file anyway" fallback in the failure
  * path either: trying them all is what happens, and when none verifies the file is refused. What
  * the {@code kid} adds is only the reason.
  *
- * <p><b>Ed25519 only.</b> Every key the server publishes is Ed25519 ({@code rotate_ed25519} is the
- * only writer), and {@code .lic} files are Ed25519-signed regardless of the license's own {@code
- * scheme}. A {@code .machine} file signed under an RSA or ECDSA scheme cannot be verified through
- * this path at all -- its key is not published, is never rotated, and its {@code kid} claim names
- * the account's Ed25519 key anyway. Verify those with {@link MachineFile#verifyWithClaims(
- * sh.tamga.sdk.model.LicenseScheme, byte[], String, String, long)} and the license's own scheme,
- * and accept that a rotation is not a distinguishable outcome for them.
+ * <p><b>One algorithm, four formats.</b> Every key the server publishes is ML-DSA-87, and {@code
+ * .lic} files, {@code .machine} files, offline proofs and signed validation responses are all
+ * signed with the account's active key, so one set serves all four. Each format is signed under
+ * its own FIPS 204 context string ({@link MlDsa87.Context}), so a signature made for one never
+ * verifies as another. There is no per-license signing scheme.
  *
  * <p><b>Trust anchor.</b> An application installed on a customer's machine or site builds this set
  * from public keys compiled into its build ({@link #ofPublicKeys}) and never merges keys fetched at
@@ -60,9 +53,6 @@ import sh.tamga.sdk.model.SigningKey;
  * <p>Immutable and safe to share across threads -- build one per process and keep it.
  */
 public final class SigningKeySet {
-
-  /** Raw Ed25519 public keys are exactly this many bytes. */
-  private static final int ED25519_PUBLIC_KEY_LENGTH = 32;
 
   private final List<Entry> entries;
   private final List<String> keyIds;
@@ -94,8 +84,8 @@ public final class SigningKeySet {
    * TamgaClient.listSigningKeys()}.
    *
    * <p>Lenient where {@link #ofPublicKeys} is strict, and for the opposite reason: this input is
-   * the server's whole key history, and one unusable row -- a future non-Ed25519 algorithm, a
-   * legacy key that does not decode -- must not strand every file the account has already signed.
+   * the server's whole key history, and one unusable row -- another algorithm, or a key that does
+   * not decode as an ML-DSA-87 SPKI -- must not strand every file the account has already signed.
    * Such entries are skipped, and a file naming one surfaces as {@link
    * TamgaCheckoutException.UnknownSigningKeyException} with the id in hand. Compare {@link #size()}
    * against the number of resources fetched if you need to know that something was dropped.
@@ -121,30 +111,32 @@ public final class SigningKeySet {
   }
 
   /**
-   * Builds a key set from public keys the caller holds, each standard base64 of the raw 32 bytes
-   * -- the format the server publishes and stores. Each key's id is derived locally, so this needs
-   * no network access at all.
+   * Builds a key set from public keys the caller holds, each standard base64 of the 2614-byte
+   * ML-DSA-87 {@code SubjectPublicKeyInfo} DER -- the format the server publishes as {@code
+   * mlDsa87PublicKey} (and as a key set's {@code publicKey}). Each key's id is derived locally
+   * (first 8 bytes of SHA-384 over the DER),
+   * so this needs no network access at all.
    *
    * <p><b>This is the path an embedded client actually has.</b> The signing-keys route requires
    * the {@code account.read} permission, which a license-key credential does not hold, so pinning
    * the account's published key (or keys, across a rotation) in the application binary is how an
    * offline verifier stays offline.
    *
-   * <p>Strict on purpose: a key that is not valid base64 of exactly 32 bytes throws rather than
+   * <p>Strict on purpose: a key that is not valid base64 of an ML-DSA-87 SPKI throws rather than
    * being skipped. A typo in a key pinned in a binary must fail loudly at startup, not quietly
    * produce a set that reports every genuine file as signed by an unknown key, at runtime, in the
    * field.
    *
    * @throws TamgaCheckoutException.OfflineFileFormatException if any key is null, is not valid
-   *     base64, or does not decode to exactly 32 bytes.
+   *     base64, or is not an ML-DSA-87 SPKI (wrong length or wrong algorithm prefix).
    */
   public static SigningKeySet ofPublicKeys(Collection<String> publicKeysBase64) {
     List<Entry> entries = new ArrayList<>();
     if (publicKeysBase64 != null) {
       for (String publicKey : publicKeysBase64) {
         byte[] decoded = decodeOrThrow(publicKey);
-        String keyId = Ed25519.keyId(publicKey);
-        entries.add(new Entry(SigningKey.ed25519(keyId, publicKey), decoded, keyId));
+        String keyId = MlDsa87.keyId(decoded);
+        entries.add(new Entry(SigningKey.mlDsa87(keyId, publicKey), decoded, keyId));
       }
     }
     return new SigningKeySet(entries, Collections.<String>emptyList());
@@ -185,7 +177,7 @@ public final class SigningKeySet {
    * key.
    *
    * <p>Always empty against a correct server, and worth reporting upstream if it ever is not: it
-   * means the account published a key under an id that is not the {@link Ed25519#keyId(String)} of
+   * means the account published a key under an id that is not the {@link MlDsa87#keyId(byte[])} of
    * its own public key, which no client can fix.
    *
    * <p><b>This is a reportable condition, not a second lookup path.</b> {@link #contains} matches
@@ -244,13 +236,17 @@ public final class SigningKeySet {
   }
 
   /**
-   * Reports whether any key in the set verifies {@code signature} over {@code message}. For
-   * formats that carry no key id outside the signed bytes -- an offline proof must be verified
-   * before its payload may be read, so its {@code kid} cannot be used to pick a key.
+   * Reports whether any key in the set verifies {@code signature} over {@code message} under
+   * {@code context}. For formats that carry no key id outside the signed bytes -- an offline proof
+   * must be verified before its payload may be read, so its {@code kid} cannot be used to pick a
+   * key.
+   *
+   * @param context the format the caller set out to verify; a signature made for another format
+   *     never verifies.
    */
-  public boolean verifiesWithAnyKey(byte[] message, byte[] signature) {
+  public boolean verifiesWithAnyKey(byte[] message, byte[] signature, MlDsa87.Context context) {
     for (Entry entry : entries) {
-      if (Ed25519.verify(entry.publicKey(), message, signature)) {
+      if (MlDsa87.verify(entry.publicKey(), message, signature, context)) {
         return true;
       }
     }
@@ -266,24 +262,24 @@ public final class SigningKeySet {
     if (key == null || key.keyId() == null || key.publicKey() == null) {
       return null;
     }
-    // An entry for another algorithm cannot verify an Ed25519 signature; skipping it rather than
+    // An entry for another algorithm cannot verify an ML-DSA-87 signature; skipping it rather than
     // trying it is what lets the failure path say "no usable key" instead of "unknown key".
-    if (!SigningKey.ED25519_ALGORITHM.equalsIgnoreCase(key.algorithm())) {
+    if (!SigningKey.ML_DSA_87_ALGORITHM.equalsIgnoreCase(key.algorithm())) {
       return null;
     }
     byte[] decoded = Base64Codec.decodeOrNull(key.publicKey());
-    if (decoded == null || decoded.length != ED25519_PUBLIC_KEY_LENGTH) {
+    if (decoded == null || !MlDsa87.isValidPublicKey(decoded)) {
       return null;
     }
-    return new Entry(key, decoded, Ed25519.keyId(key.publicKey()));
+    return new Entry(key, decoded, MlDsa87.keyId(decoded));
   }
 
   private static byte[] decodeOrThrow(String publicKey) {
     byte[] decoded = publicKey == null ? null : Base64Codec.decodeOrNull(publicKey);
-    if (decoded == null || decoded.length != ED25519_PUBLIC_KEY_LENGTH) {
+    if (decoded == null || !MlDsa87.isValidPublicKey(decoded)) {
       throw new TamgaCheckoutException.OfflineFileFormatException(
-          "A pinned signing key must be standard base64 of a raw " + ED25519_PUBLIC_KEY_LENGTH
-              + "-byte Ed25519 public key; got "
+          "A pinned signing key must be standard base64 of a " + MlDsa87.PUBLIC_KEY_LENGTH
+              + "-byte ML-DSA-87 SubjectPublicKeyInfo DER (the account's mlDsa87PublicKey); got "
               + (publicKey == null ? "null" : "'" + publicKey + "'") + ".");
     }
     return decoded;
@@ -305,7 +301,7 @@ public final class SigningKeySet {
       return key;
     }
 
-    /** The raw 32 bytes, copied so the set stays immutable however a verifier treats them. */
+    /** The SPKI DER bytes, copied so the set stays immutable however a verifier treats them. */
     byte[] publicKey() {
       return publicKey.clone();
     }

@@ -3,10 +3,8 @@ package sh.tamga.sdk.checkout;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import sh.tamga.sdk.crypto.Ecdsa;
-import sh.tamga.sdk.crypto.Ed25519;
 import sh.tamga.sdk.crypto.Hkdf;
-import sh.tamga.sdk.crypto.Rsa;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.LicenseFileClaims;
 import sh.tamga.sdk.model.LicenseScheme;
@@ -15,22 +13,28 @@ import sh.tamga.sdk.model.TamgaJsonMapper;
 
 /**
  * Parses, verifies, and decrypts an offline {@code .machine} file. Same inner {@code {enc, sig,
- * alg}} JSON shape as {@link LicenseFile}.
+ * alg}} JSON shape as {@link LicenseFile}, signed the same way: pure ML-DSA-87 with the account's
+ * key, a 4627-byte signature over {@code enc}'s string bytes, and the account's public key as a
+ * 2614-byte {@code SubjectPublicKeyInfo} DER. There is no per-license signing scheme any more, so
+ * nothing here dispatches on one.
  *
- * <p>GOTCHA: signing scheme is taken from the license's {@code scheme} field ({@link
- * LicenseScheme}), NOT hardcoded Ed25519 like license checkout. This type's {@link #verify}
- * dispatch selects Ed25519/RSA-PKCS1/RSA-PSS/ECDSA-P256 based on a caller-supplied {@link
- * LicenseScheme} parameter -- NEVER by parsing this file's own {@code alg} string, since {@code
- * RSA_2048_PKCS1_SIGN} and {@code RSA_2048_JWT_RS256} both serialize to the same {@code
- * "rsa-sha256"} {@code alg} suffix server-side (an algorithm-confusion risk if dispatch were keyed
- * on the self-declared string instead of the caller's own trusted scheme value). An unset license
- * scheme ({@link LicenseScheme#NONE}) defaults to Ed25519, matching server behavior.
+ * <p><b>Context string.</b> The signature is verified with the FIPS 204 context {@code
+ * tamga/machine-file/v1} ({@link MlDsa87.Context#MACHINE_FILE}) because this is the machine-file
+ * reader, not because of anything in the file. {@link #parse} requires the {@code -----BEGIN
+ * MACHINE FILE-----} label and refuses any other, so a licence file handed to this class is
+ * rejected before its signature is looked at -- and one relabelled as a machine file still fails,
+ * since its signature was made under the licence-file context.
  *
- * <p>{@code RSA_2048_JWT_RS256} is explicitly rejected server-side for machine files ({@code 422
- * SCHEME_NOT_SUPPORTED}) -- this type's verifier does NOT implement or attempt JWT/RS256
- * verification for machine files; it throws
- * {@link TamgaCheckoutException.SchemeNotSupportedException} immediately rather than silently
- * no-op-ing.
+ * <p>{@code alg} is exactly {@code "base64+ml-dsa-87"} or {@code "aes-256-gcm+ml-dsa-87"} and
+ * nothing else -- see {@link OfflineFileAlg}. A file with any other value, including every
+ * Ed25519, RSA, ECDSA or {@code +v2} file an older server issued, is refused with {@link
+ * TamgaCheckoutException.UnsupportedAlgorithmException}.
+ *
+ * <p>The methods taking a {@link LicenseScheme} keep their shape so existing callers still compile.
+ * The parameter no longer selects a verifier: it is a guard, and anything but {@link
+ * LicenseScheme#ML_DSA_87_SIGN} (which is also what an absent license scheme reads as) is refused
+ * with {@link TamgaCheckoutException.SchemeNotSupportedException} before any signature is checked.
+ * In particular {@link LicenseScheme#UNKNOWN} is never treated as "unsigned" or "legacy".
  *
  * <p>Encryption key derivation is HKDF-SHA256 ({@link sh.tamga.sdk.crypto.Hkdf}), the same
  * primitive license checkout uses -- but with different, non-interchangeable parameters: salt
@@ -40,15 +44,6 @@ import sh.tamga.sdk.model.TamgaJsonMapper;
  * ttl} is server-validated {@code > 0 && <= 31536000} (365 days) -- {@link #validateTtl} mirrors
  * that bound client-side so a checkout request can fail fast instead of round-tripping to a
  * {@code 422 TTL_INVALID}.
- *
- * <p>Public keys are accepted in whichever encoding the server hands out for the scheme: Ed25519
- * raw 32 bytes, ECDSA-P256 either a raw 65-byte uncompressed point or X.509 {@code
- * SubjectPublicKeyInfo} DER, RSA either PKCS#1 {@code RSAPublicKey} DER or SPKI. See {@link
- * sh.tamga.sdk.crypto.Ecdsa} and {@link sh.tamga.sdk.crypto.Rsa} for which server path emits which.
- *
- * <p>{@code alg} is {@code <encoding>+<signing-suffix>+v2} and the {@code +v2} marker is mandatory
- * -- see {@link MachineFileAlg}. The signing suffix is a cross-check against the caller's scheme,
- * never a verifier selector.
  *
  * <p>An encrypted machine file's {@code enc} is {@code "<nonce_b64>.<ciphertext_b64>"}, NOT the
  * single {@code base64(nonce||ciphertext||tag)} blob a {@code .lic} file uses -- see {@link
@@ -111,46 +106,32 @@ public final class MachineFile {
   }
 
   /**
-   * Verifies the signature against the account's public key, dispatching by the caller-supplied
-   * {@code scheme} -- NEVER by parsing this file's own {@code alg} string. See type-level remarks
-   * for the algorithm-confusion rationale.
+   * Verifies the signature against the account's public key (a 2614-byte ML-DSA-87 {@code
+   * SubjectPublicKeyInfo} DER), under the machine-file context string.
    *
-   * <p>The {@code alg} string is still parsed and validated first ({@link MachineFileAlg}): it
-   * must be {@code <encoding>+<signing-suffix>+v2}, its encoding must be one this SDK implements,
-   * and its signing suffix must agree with {@code scheme}. A file without the {@code +v2} marker
-   * is rejected outright -- see {@link MachineFileAlg} for why there is no v1 fallback.
+   * <p>The {@code alg} string is validated first ({@link OfflineFileAlg}): it must be exactly one
+   * of the two ML-DSA-87 literals. {@code scheme} is a guard only -- see the type-level remarks.
    *
-   * @throws TamgaCheckoutException.SchemeNotSupportedException if {@code scheme} is {@link
-   *     LicenseScheme#RSA_2048_JWT_RS256} -- never implemented for machine files.
-   * @throws TamgaCheckoutException.UnsupportedAlgorithmException if {@code alg} is malformed, not
-   *     {@code v2}, or contradicts {@code scheme}.
+   * @throws TamgaCheckoutException.SchemeNotSupportedException if {@code scheme} is anything but
+   *     {@link LicenseScheme#ML_DSA_87_SIGN}.
+   * @throws TamgaCheckoutException.UnsupportedAlgorithmException if {@code alg} is not one of the
+   *     two accepted strings.
    */
   public boolean verify(LicenseScheme scheme, byte[] publicKey) {
-    // Up front, before alg is even looked at: the one scheme this SDK refuses to implement.
-    if (scheme == LicenseScheme.RSA_2048_JWT_RS256) {
-      throw new TamgaCheckoutException.SchemeNotSupportedException(
-          "RSA_2048_JWT_RS256 is rejected server-side for machine files (422 "
-              + "SCHEME_NOT_SUPPORTED) and is not implemented client-side either -- this SDK "
-              + "never attempts JWT/RS256 verification.");
-    }
-    MachineFileAlg.parse(certificate.alg, scheme);
+    requireMlDsaScheme(scheme);
+    OfflineFileAlg.requireEncrypted(certificate.alg, "machine file");
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
     byte[] message = certificate.enc.getBytes(StandardCharsets.UTF_8);
+    return signature != null
+        && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.MACHINE_FILE);
+  }
 
-    switch (scheme) {
-      case NONE:
-      case ED25519_SIGN:
-        return signature != null && Ed25519.verify(publicKey, message, signature);
-      case RSA_2048_PKCS1_SIGN:
-        return signature != null && Rsa.verifyPkcs1(publicKey, message, signature);
-      case RSA_2048_PKCS1_PSS_SIGN:
-        return signature != null && Rsa.verifyPss(publicKey, message, signature);
-      case ECDSA_P256_SIGN:
-        return signature != null && Ecdsa.verify(publicKey, message, signature);
-      default:
-        throw new TamgaCheckoutException.UnsupportedAlgorithmException(
-            "Unrecognized license scheme: " + scheme);
+  private static void requireMlDsaScheme(LicenseScheme scheme) {
+    if (scheme != null && scheme != LicenseScheme.ML_DSA_87_SIGN) {
+      throw new TamgaCheckoutException.SchemeNotSupportedException(
+          "License scheme " + scheme + " is not supported: ML_DSA_87_SIGN is the only signing "
+              + "scheme (the server answers 422 SCHEME_NOT_SUPPORTED to any other).");
     }
   }
 
@@ -222,10 +203,7 @@ public final class MachineFile {
     if (!verify(scheme, publicKey)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
-
-    // Already validated by verify() above; re-parsed here only to read the encoding prefix.
-    MachineFileAlg alg = MachineFileAlg.parse(certificate.alg, scheme);
-    return decodeVerified(alg, licenseKey, fingerprint, options);
+    return decodeVerified(licenseKey, fingerprint, options);
   }
 
   /**
@@ -235,21 +213,9 @@ public final class MachineFile {
    * forgery produces. See {@link LicenseFile#verifyWithClaims(SigningKeySet, String, long)} for
    * the full rationale and for how to build a set.
    *
-   * <p><b>Ed25519-signed machine files only, and there is no {@code scheme} parameter for that
-   * reason.</b> A key set cannot serve the other three schemes: the only keys an account publishes
-   * are Ed25519, and both checkout handlers compute the {@code kid} claim from {@code
-   * account.ed25519_public_key} whatever scheme actually signed the bytes -- so on an RSA- or
-   * ECDSA-signed file the claim names a key that did not sign it. Such a file is refused here with
-   * {@link TamgaCheckoutException.UnsupportedAlgorithmException}; verify it with {@link
-   * #verifyWithClaims(LicenseScheme, byte[], String, String, long)} and the license's own scheme,
-   * and accept that a rotation is not a distinguishable outcome for it.
-   *
-   * <p>The absence of a scheme parameter is not the algorithm-confusion hole the type-level
-   * remarks warn about. Dispatch is not being keyed on the file's self-declared {@code alg}: the
-   * verifier is fixed at Ed25519 by this method's own contract, and {@code alg} is still parsed
-   * only to reject anything that does not claim {@code ed25519} and to read the encoding prefix.
-   * A file claiming {@code ed25519} while signed with something else fails every signature check
-   * in the set.
+   * <p>The key set holds the account's ML-DSA-87 keys, and a machine file's {@code kid} names the
+   * key that signed it, so a rotation is a distinguishable outcome here exactly as it is for a
+   * {@code .lic} file.
    *
    * <p>Ordering is unchanged: every key in the set is checked against the signature over {@code
    * enc}'s string bytes BEFORE anything inside {@code enc} is decoded, split or decrypted, and the
@@ -268,26 +234,28 @@ public final class MachineFile {
    */
   public VerifiedMachineFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       String fingerprint, MachineVerifyOptions options) {
-    MachineFileAlg alg = MachineFileAlg.parseEd25519(certificate.alg);
+    boolean encrypted = OfflineFileAlg.requireEncrypted(certificate.alg, "machine file");
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
     byte[] message = certificate.enc.getBytes(StandardCharsets.UTF_8);
 
     SigningKeySet.Entry entry = SigningKeySelection.resolve(signingKeys,
-        publicKey -> signature != null && Ed25519.verify(publicKey, message, signature),
-        () -> unverifiedKeyId(alg, licenseKey, fingerprint));
+        publicKey -> signature != null
+            && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.MACHINE_FILE),
+        () -> unverifiedKeyId(encrypted, licenseKey, fingerprint));
 
-    Machine.MachineWithClaims result = decodeVerified(alg, licenseKey, fingerprint, options);
+    Machine.MachineWithClaims result = decodeVerified(licenseKey, fingerprint, options);
     return new VerifiedMachineFile(result.machine(), result.claims(), entry.key(), result.raw());
   }
 
-  private Machine.MachineWithClaims decodeVerified(MachineFileAlg alg, String licenseKey,
-      String fingerprint, MachineVerifyOptions options) {
-    if (options.requireEncrypted() && !alg.isEncrypted()) {
+  private Machine.MachineWithClaims decodeVerified(String licenseKey, String fingerprint,
+      MachineVerifyOptions options) {
+    boolean encrypted = OfflineFileAlg.requireEncrypted(certificate.alg, "machine file");
+    if (options.requireEncrypted() && !encrypted) {
       throw new TamgaCheckoutException.EncryptionRequiredException();
     }
     byte[] jsonBytes;
-    if (alg.isEncrypted()) {
+    if (encrypted) {
       if (licenseKey == null || fingerprint == null) {
         throw new TamgaCheckoutException(
             "The license key and the machine fingerprint are required to decrypt an encrypted"
@@ -371,10 +339,10 @@ public final class MachineFile {
     }
   }
 
-  private String unverifiedKeyId(MachineFileAlg alg, String licenseKey, String fingerprint) {
+  private String unverifiedKeyId(boolean encrypted, String licenseKey, String fingerprint) {
     try {
       byte[] jsonBytes;
-      if (alg.isEncrypted()) {
+      if (encrypted) {
         jsonBytes = EncryptedPayloadDecryptor.decryptDotSeparated(certificate.enc,
             Hkdf.deriveMachineFileKey(licenseKey, fingerprint), "Encrypted machine file");
       } else {

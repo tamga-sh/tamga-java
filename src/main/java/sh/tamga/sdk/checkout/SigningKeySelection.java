@@ -2,7 +2,6 @@ package sh.tamga.sdk.checkout;
 
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import sh.tamga.sdk.crypto.Ed25519;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 
 /**
@@ -20,10 +19,10 @@ import sh.tamga.sdk.error.TamgaCheckoutException;
  * the only remaining question is which of two errors to report. Its value picks an error label and
  * is used for nothing else.
  *
- * <p>The cost is at most one signature check per key the account has ever held, which for Ed25519
- * is microseconds and for a realistic key set is a handful of them. {@code kid} is an
- * unauthenticated hint in JWS too, for the same reason: it selects a key from a trusted set, it
- * never establishes trust.
+ * <p>The cost is at most one signature check per key the account has ever held, which for a
+ * realistic key set is a handful of ML-DSA-87 verifications. {@code kid} is an unauthenticated
+ * hint in JWS too, for the same reason: it selects a key from a trusted set, it never establishes
+ * trust.
  */
 final class SigningKeySelection {
 
@@ -40,8 +39,6 @@ final class SigningKeySelection {
    *     returns {@code null} if it cannot be read. Called at most once, and only after every
    *     candidate has already failed.
    * @throws TamgaCheckoutException.NoUsableSigningKeyException if the set holds no usable key.
-   * @throws TamgaCheckoutException.SigningKeyNotPublishedException if nothing verified and the
-   *     file names the unpopulated-public-key sentinel.
    * @throws TamgaCheckoutException.UnknownSigningKeyException if nothing verified and the file
    *     names a key the set does not hold.
    * @throws TamgaCheckoutException.SignatureVerificationException if nothing verified and the file
@@ -67,11 +64,6 @@ final class SigningKeySelection {
       // Either the file will not say which key signed it, or it names a key that is right here and
       // the signature still fails. Both are tampering, not rotation.
       throw new TamgaCheckoutException.SignatureVerificationException();
-    }
-    if (Ed25519.UNPUBLISHED_ACCOUNT_KEY_ID.equals(claimed)) {
-      // Distinguishable from an ordinary stale set: no key set can ever hold this id, so
-      // refetching is not the remedy. See the exception's own remarks.
-      throw new TamgaCheckoutException.SigningKeyNotPublishedException(claimed, set.keyIds());
     }
     throw new TamgaCheckoutException.UnknownSigningKeyException(claimed, set.keyIds());
   }

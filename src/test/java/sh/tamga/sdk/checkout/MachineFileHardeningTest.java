@@ -6,9 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Collections;
 import java.util.Map;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.error.TamgaCheckoutException;
+import sh.tamga.sdk.support.MlDsaKey;
 import sh.tamga.sdk.support.OfflineFiles;
 
 /** The machine-file bindings and the license-plus-machine entry point. */
@@ -16,7 +16,7 @@ class MachineFileHardeningTest {
 
   private static final long NOW = OfflineFiles.ISSUED_AT + 3600L;
 
-  private final Ed25519PrivateKeyParameters signer = OfflineFiles.newSigningKey();
+  private final MlDsaKey signer = OfflineFiles.newSigningKey();
   private final SigningKeySet keys = OfflineFiles.keySetOf(signer);
 
   private String machine(Map<String, Object> attrs, boolean encrypted) {
@@ -142,7 +142,7 @@ class MachineFileHardeningTest {
     for (String field : MISSING_ID_FIELDS) {
       for (boolean encrypted : new boolean[] {false, true}) {
         MachineFile file = MachineFile.parse(machine(withoutId(field), encrypted));
-        final byte[] ed25519Key = signer.generatePublicKey().getEncoded();
+        final byte[] signerKey = signer.publicKey();
 
         assertPayloadErrorNaming(field, () -> file.verifyAndDecrypt(keys, OfflineFiles.LICENSE_KEY,
             OfflineFiles.FINGERPRINT));
@@ -151,10 +151,10 @@ class MachineFileHardeningTest {
         assertPayloadErrorNaming(field, () -> file.verifyWithClaims(keys, OfflineFiles.LICENSE_KEY,
             OfflineFiles.FINGERPRINT, MachineVerifyOptions.defaults()));
         assertPayloadErrorNaming(field, () -> file.verifyAndDecrypt(
-            sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN, ed25519Key, OfflineFiles.LICENSE_KEY,
+            sh.tamga.sdk.model.LicenseScheme.ML_DSA_87_SIGN, signerKey, OfflineFiles.LICENSE_KEY,
             OfflineFiles.FINGERPRINT));
         assertPayloadErrorNaming(field, () -> file.verifyWithClaims(
-            sh.tamga.sdk.model.LicenseScheme.ED25519_SIGN, ed25519Key, OfflineFiles.LICENSE_KEY,
+            sh.tamga.sdk.model.LicenseScheme.ML_DSA_87_SIGN, signerKey, OfflineFiles.LICENSE_KEY,
             OfflineFiles.FINGERPRINT, NOW));
       }
     }

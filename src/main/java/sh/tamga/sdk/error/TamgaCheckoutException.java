@@ -138,8 +138,9 @@ public class TamgaCheckoutException extends RuntimeException {
   }
 
   /**
-   * {@code RSA_2048_JWT_RS256} (or any other scheme never implemented for a given file type) was
-   * requested explicitly.
+   * A license scheme other than {@code ML_DSA_87_SIGN} was supplied. It is the only signing
+   * scheme, so any other value (including {@code LicenseScheme.UNKNOWN}) is refused rather than
+   * verified.
    */
   public static final class SchemeNotSupportedException extends TamgaCheckoutException {
     private static final long serialVersionUID = 1L;
@@ -227,50 +228,16 @@ public class TamgaCheckoutException extends RuntimeException {
   }
 
   /**
-   * The file's {@code kid} is the one an account whose public-key column was never populated
-   * produces -- {@link sh.tamga.sdk.crypto.Ed25519#UNPUBLISHED_ACCOUNT_KEY_ID}, the key id of the
-   * empty string.
-   *
-   * <p>A distinct outcome because the remedy is distinct. An ordinary {@link
-   * UnknownSigningKeyException} says the key set is stale and fetching it again may well fix
-   * things. This one says the server never published a key to match against at all: both checkout
-   * handlers derive the claim from {@code account.ed25519_public_key.unwrap_or_default()} while
-   * signing with the private half, so the file IS signed by a real key and its {@code kid} names
-   * nothing. No amount of refetching will produce a matching entry; an operator has to populate
-   * the column.
-   *
-   * <p>A subclass of {@link UnknownSigningKeyException} rather than a sibling, so a caller who
-   * only wants "not a forgery, my keys are wrong" keeps catching one type while a caller who wants
-   * to tell support which of the two it is can catch this.
-   *
-   * <p>Note the ordering this SDK verifies in makes this rarer than it sounds: every key held is
-   * tried against the signature first, so a file with this {@code kid} still verifies normally if
-   * the account's real key is in the set. Reaching this error means the signature failed against
-   * every key AND the file names the unpopulated-column sentinel.
-   */
-  public static final class SigningKeyNotPublishedException extends UnknownSigningKeyException {
-    private static final long serialVersionUID = 1L;
-
-    /** Constructs the exception for a set holding {@code availableKeyIds}. */
-    public SigningKeyNotPublishedException(String keyId, List<String> availableKeyIds) {
-      super(keyId, availableKeyIds,
-          "The file names signing key '" + keyId + "', which is the id of the EMPTY public key -- "
-              + "the account that issued it has no published Ed25519 public key, so its files "
-              + "name a key that cannot exist in any key set. Refetching the signing keys will "
-              + "not help; the account's public key column has to be populated server-side.");
-    }
-  }
-
-  /**
    * The supplied key set holds nothing that could verify anything: it was empty, or every entry
-   * was for another algorithm, or none decoded as base64 of a raw 32-byte Ed25519 key.
+   * was for another algorithm, or none decoded as base64 of an ML-DSA-87 {@code
+   * SubjectPublicKeyInfo}.
    *
    * <p>Its own type rather than an {@link UnknownSigningKeyException} with an empty list, because
-   * the file's {@code kid} is irrelevant to it -- no file could have verified. <b>An empty
-   * published set is the ordinary state of a healthy account</b>: {@code account_signing_keys} is
-   * written only by {@code rotate_ed25519}, which backfills the current key on its way through, so
-   * an account that has never rotated has no rows and the route answers {@code {"data": []}}. Pin
-   * the account's published key instead of treating that as a server failure.
+   * the file's {@code kid} is irrelevant to it -- no file could have verified. <b>A set built from
+   * the signing-keys route is empty only when every published row was skipped</b> -- another
+   * algorithm, or a key that is not a well-formed ML-DSA-87 SPKI -- since every account publishes
+   * its active key from creation. An installed application pins the account's public key with
+   * {@code SigningKeySet.ofPublicKeys} instead.
    */
   public static final class NoUsableSigningKeyException extends TamgaCheckoutException {
     private static final long serialVersionUID = 1L;
@@ -279,7 +246,7 @@ public class TamgaCheckoutException extends RuntimeException {
 
     /** Constructs the exception listing the ids that were present but unusable. */
     public NoUsableSigningKeyException(List<String> presentKeyIds) {
-      super("The supplied signing key set holds no usable Ed25519 key"
+      super("The supplied signing key set holds no usable ML-DSA-87 key"
           + (presentKeyIds == null || presentKeyIds.isEmpty() ? "; it is empty."
               : "; present but unusable: " + String.join(", ", presentKeyIds) + "."));
       List<String> copy =
