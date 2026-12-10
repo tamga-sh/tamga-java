@@ -53,13 +53,55 @@ public class TamgaCheckoutException extends RuntimeException {
     }
   }
 
-  /** Signature verification failed -- the file may be forged or corrupted. */
+  /**
+   * Signature verification failed -- the file may be forged or corrupted, or signed by a key the
+   * caller does not trust.
+   *
+   * <p>Through a key set this is the one failure for "no trusted key verifies it", and nothing in
+   * the file decides otherwise: a file that fails its signature is never decoded, decrypted or
+   * parsed, not even to read the {@code kid} it claims, so its message carries only the key set's
+   * own ids. A genuine file signed after a key rotation therefore fails here too -- an installed
+   * application needs a release that carries the new public key.
+   */
   public static final class SignatureVerificationException extends TamgaCheckoutException {
     private static final long serialVersionUID = 1L;
 
-    /** Constructs the exception with its fixed message. */
+    private final transient List<String> trustedKeyIds;
+
+    /** Constructs the exception for a check against one public key. */
     public SignatureVerificationException() {
       super("Signature verification failed -- the file may be forged or corrupted.");
+      this.trustedKeyIds = Collections.emptyList();
+    }
+
+    /**
+     * Constructs the exception for a check against a key set holding {@code trustedKeyIds}.
+     *
+     * @param trustedKeyIds the ids of the keys that were tried, in the set's order
+     */
+    public SignatureVerificationException(List<String> trustedKeyIds) {
+      super("Signature verification failed under every trusted key (key ids: "
+          + describe(trustedKeyIds) + "). The file is forged or corrupted, or was signed by a key"
+          + " this set does not hold -- after a key rotation an installed application needs a"
+          + " release that carries the new public key; do not merge keys fetched at runtime into"
+          + " its trusted set.");
+      List<String> copy =
+          trustedKeyIds == null ? new ArrayList<String>() : new ArrayList<>(trustedKeyIds);
+      this.trustedKeyIds = Collections.unmodifiableList(copy);
+    }
+
+    /**
+     * The ids of the trusted keys the signature was checked against, or an empty list for a check
+     * against a single public key. Never null, and never anything read from the file.
+     *
+     * @return the trusted key ids
+     */
+    public List<String> trustedKeyIds() {
+      return trustedKeyIds == null ? Collections.<String>emptyList() : trustedKeyIds;
+    }
+
+    private static String describe(List<String> keyIds) {
+      return keyIds == null || keyIds.isEmpty() ? "none" : String.join(", ", keyIds);
     }
   }
 
@@ -138,8 +180,9 @@ public class TamgaCheckoutException extends RuntimeException {
   }
 
   /**
-   * {@code RSA_2048_JWT_RS256} (or any other scheme never implemented for a given file type) was
-   * requested explicitly.
+   * A license scheme other than {@code ML_DSA_87_SIGN} was supplied. It is the only signing
+   * scheme, so any other value (including {@code LicenseScheme.UNKNOWN}) is refused rather than
+   * verified.
    */
   public static final class SchemeNotSupportedException extends TamgaCheckoutException {
     private static final long serialVersionUID = 1L;
@@ -164,113 +207,16 @@ public class TamgaCheckoutException extends RuntimeException {
   }
 
   /**
-   * No key in the supplied set verified the file, and the file's own {@code kid} claim names a key
-   * the set does not hold.
-   *
-   * <p><b>This is the outcome that is not a forgery</b>, and separating it from {@link
-   * SignatureVerificationException} is the entire reason to verify through a key set. It is what a
-   * genuine file signed before the account rotated its signing key produces against a set that has
-   * not caught up: a set fetched before the rotation, an application shipped with one pinned key,
-   * or a key an operator deleted outright (which is how a <em>compromised</em> key is retired, and
-   * which does invalidate every legitimate file signed with it). A tampered file whose {@code kid}
-   * IS in the set fails as {@link SignatureVerificationException} instead. The first calls for
-   * shipping an application release that compiles the new public key in (a vendor-controlled
-   * backend may refetch its set instead -- an installed application must not merge fetched keys
-   * into the keys it trusts); the second calls for refusing the file.
-   *
-   * <p>Nothing about the file has been trusted at this point. The {@code kid} is read from bytes
-   * whose signature has already failed against every key held, and it is used for one thing only:
-   * choosing which of these two errors to report. It can never introduce a key.
-   */
-  public static class UnknownSigningKeyException extends TamgaCheckoutException {
-    private static final long serialVersionUID = 1L;
-
-    private final String keyId;
-    private final transient List<String> availableKeyIds;
-
-    /**
-     * Constructs the exception for a file claiming {@code keyId} against a set holding {@code
-     * availableKeyIds}.
-     */
-    public UnknownSigningKeyException(String keyId, List<String> availableKeyIds) {
-      this(keyId, availableKeyIds,
-          "The file names signing key '" + keyId + "', which is not in the supplied key set "
-              + "(holding: " + describe(availableKeyIds) + "). This is what an authentic file "
-              + "signed after a key rotation looks like -- an installed application needs a "
-              + "release that compiles the new public key in. Do not merge keys fetched at "
-              + "runtime into its trusted set.");
-    }
-
-    /** Constructs the exception with a message a subclass supplies. */
-    protected UnknownSigningKeyException(String keyId, List<String> availableKeyIds,
-        String message) {
-      super(message);
-      this.keyId = keyId;
-      List<String> copy =
-          availableKeyIds == null ? new ArrayList<String>() : new ArrayList<>(availableKeyIds);
-      this.availableKeyIds = Collections.unmodifiableList(copy);
-    }
-
-    /** The {@code kid} the file claims, verbatim and unverified. */
-    public String keyId() {
-      return keyId;
-    }
-
-    /** The key ids the set did hold, in the order it holds them. Never null. */
-    public List<String> availableKeyIds() {
-      return availableKeyIds;
-    }
-
-    private static String describe(List<String> keyIds) {
-      return keyIds == null || keyIds.isEmpty() ? "none" : String.join(", ", keyIds);
-    }
-  }
-
-  /**
-   * The file's {@code kid} is the one an account whose public-key column was never populated
-   * produces -- {@link sh.tamga.sdk.crypto.Ed25519#UNPUBLISHED_ACCOUNT_KEY_ID}, the key id of the
-   * empty string.
-   *
-   * <p>A distinct outcome because the remedy is distinct. An ordinary {@link
-   * UnknownSigningKeyException} says the key set is stale and fetching it again may well fix
-   * things. This one says the server never published a key to match against at all: both checkout
-   * handlers derive the claim from {@code account.ed25519_public_key.unwrap_or_default()} while
-   * signing with the private half, so the file IS signed by a real key and its {@code kid} names
-   * nothing. No amount of refetching will produce a matching entry; an operator has to populate
-   * the column.
-   *
-   * <p>A subclass of {@link UnknownSigningKeyException} rather than a sibling, so a caller who
-   * only wants "not a forgery, my keys are wrong" keeps catching one type while a caller who wants
-   * to tell support which of the two it is can catch this.
-   *
-   * <p>Note the ordering this SDK verifies in makes this rarer than it sounds: every key held is
-   * tried against the signature first, so a file with this {@code kid} still verifies normally if
-   * the account's real key is in the set. Reaching this error means the signature failed against
-   * every key AND the file names the unpopulated-column sentinel.
-   */
-  public static final class SigningKeyNotPublishedException extends UnknownSigningKeyException {
-    private static final long serialVersionUID = 1L;
-
-    /** Constructs the exception for a set holding {@code availableKeyIds}. */
-    public SigningKeyNotPublishedException(String keyId, List<String> availableKeyIds) {
-      super(keyId, availableKeyIds,
-          "The file names signing key '" + keyId + "', which is the id of the EMPTY public key -- "
-              + "the account that issued it has no published Ed25519 public key, so its files "
-              + "name a key that cannot exist in any key set. Refetching the signing keys will "
-              + "not help; the account's public key column has to be populated server-side.");
-    }
-  }
-
-  /**
    * The supplied key set holds nothing that could verify anything: it was empty, or every entry
-   * was for another algorithm, or none decoded as base64 of a raw 32-byte Ed25519 key.
+   * was for another algorithm, or none decoded as base64 of an ML-DSA-87 {@code
+   * SubjectPublicKeyInfo}.
    *
-   * <p>Its own type rather than an {@link UnknownSigningKeyException} with an empty list, because
-   * the file's {@code kid} is irrelevant to it -- no file could have verified. <b>An empty
-   * published set is the ordinary state of a healthy account</b>: {@code account_signing_keys} is
-   * written only by {@code rotate_ed25519}, which backfills the current key on its way through, so
-   * an account that has never rotated has no rows and the route answers {@code {"data": []}}. Pin
-   * the account's published key instead of treating that as a server failure.
+   * <p>Its own type rather than a {@link SignatureVerificationException} with an empty list,
+   * because it says nothing about the file -- no file could have verified. <b>A set built from
+   * the signing-keys route is empty only when every published row was skipped</b> -- another
+   * algorithm, or a key that is not a well-formed ML-DSA-87 SPKI -- since every account publishes
+   * its active key from creation. An installed application pins the account's public key with
+   * {@code SigningKeySet.ofPublicKeys} instead.
    */
   public static final class NoUsableSigningKeyException extends TamgaCheckoutException {
     private static final long serialVersionUID = 1L;
@@ -279,7 +225,7 @@ public class TamgaCheckoutException extends RuntimeException {
 
     /** Constructs the exception listing the ids that were present but unusable. */
     public NoUsableSigningKeyException(List<String> presentKeyIds) {
-      super("The supplied signing key set holds no usable Ed25519 key"
+      super("The supplied signing key set holds no usable ML-DSA-87 key"
           + (presentKeyIds == null || presentKeyIds.isEmpty() ? "; it is empty."
               : "; present but unusable: " + String.join(", ", presentKeyIds) + "."));
       List<String> copy =
@@ -406,6 +352,39 @@ public class TamgaCheckoutException extends RuntimeException {
     public LicenseKeyMismatchException() {
       super("LICENSE_KEY_MISMATCH",
           "The license file was issued for a different license key than the one supplied.");
+    }
+  }
+
+  /**
+   * No license key was supplied. A plain license file is bound to the key it was issued to and an
+   * encrypted one is sealed with it, so verifying without one would skip that binding.
+   */
+  public static final class LicenseKeyRequiredException extends Coded {
+    private static final long serialVersionUID = 1L;
+
+    /**
+     * Creates the error.
+     */
+    public LicenseKeyRequiredException() {
+      super("LICENSE_KEY_REQUIRED",
+          "A license key is required to verify an offline file; null was supplied.");
+    }
+  }
+
+  /**
+   * No machine fingerprint was supplied. A machine file is bound to one machine by the
+   * fingerprint inside it (and an encrypted one is sealed with it), so verifying without one would
+   * skip that binding.
+   */
+  public static final class FingerprintRequiredException extends Coded {
+    private static final long serialVersionUID = 1L;
+
+    /**
+     * Creates the error.
+     */
+    public FingerprintRequiredException() {
+      super("FINGERPRINT_REQUIRED",
+          "The machine fingerprint is required to verify a machine file; null was supplied.");
     }
   }
 

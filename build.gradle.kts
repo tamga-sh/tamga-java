@@ -1,13 +1,11 @@
 // `build.gradle.kts`
 //
 // Single-module build for `sh.tamga:tamga-sdk`. Crypto is implemented
-// natively in `crypto/` (JDK built-ins for everything except Ed25519 --
-// BouncyCastle's lightweight API, scoped to exactly that one primitive,
-// since the JDK's own built-in EdDSA support only landed in JDK 15 and this
-// module's bytecode target stays at 11). See CLAUDE.md for the full
-// architecture rationale, why bytecode target and build-toolchain versions
-// differ, and why the version comes from a git tag instead of a hand-bumped
-// property.
+// natively in `crypto/`: ML-DSA-87 verification (with a FIPS 204 context
+// string) through BouncyCastle's lightweight API, AES-256-GCM through
+// `javax.crypto`, HKDF over `Mac`. See CLAUDE.md for the full architecture
+// rationale, why bytecode target and build-toolchain versions differ, and why
+// the version comes from a git tag instead of a hand-bumped property.
 
 plugins {
     `java-library`
@@ -42,9 +40,9 @@ version = gitVersion().toString().removePrefix("v")
 
 java {
     // Bytecode target stays at Java 11 so consuming applications aren't forced
-    // onto a newer JVM than the SDK itself needs (this is also why Ed25519 goes
-    // through BouncyCastle below instead of the JDK's own EdDSA support, which
-    // only landed in JDK 15). The BUILD toolchain is pinned higher (Temurin 17)
+    // onto a newer JVM than the SDK itself needs: ML-DSA-87 comes from BouncyCastle,
+    // which runs on Java 8+, so nothing here needs the JDK's own ML-DSA (JDK 24+, and
+    // without a public context-string API). The BUILD toolchain is pinned higher (Temurin 17)
     // on purpose — Checkstyle 13.x's Ant task requires a JDK 21+ *runtime* to
     // execute regardless of bytecode level it lints (verified locally), and
     // eventual Android/AGP tooling benefits from a newer build JDK too, without
@@ -111,16 +109,12 @@ repositories {
 
 dependencies {
     // --- Crypto (crypto/) ---
-    // JDK built-ins cover Ed25519's siblings (AES-256-GCM via javax.crypto,
-    // ECDSA-P256/RSA via java.security, HKDF-SHA256 hand-rolled over
-    // javax.crypto.Mac) -- BouncyCastle is scoped to exactly the one real gap:
-    // the JDK's own EdDSA support requires JDK 15+, but this module's bytecode
-    // target is 11. Used via its lightweight API (Ed25519Signer +
-    // Ed25519PublicKeyParameters) only -- never registered as a JCA Provider,
-    // keeping the dependency's actual surface area narrow and auditable.
-    // "jdk18on" means "JDK 1.8 and onward" (BouncyCastle's own naming
-    // convention for their current general-purpose artifact line) -- covers
-    // this module's Java 11 target.
+    // ML-DSA-87 (FIPS 204) verification with a context string. Every Tamga signature is made
+    // under a per-format FIPS 204 context, and the JDK's own ML-DSA provider (JDK 24+) has no
+    // public API for one (JDK-8351351 keeps it internal), so BouncyCastle's lightweight
+    // MLDSASigner + ParametersWithContext is used directly -- never registered as a JCA Provider.
+    // "jdk18on" is BouncyCastle's Java 8+ artifact line, so the Java 11 floor stands. AES-256-GCM
+    // (javax.crypto) and HKDF-SHA256 (hand-rolled over javax.crypto.Mac) are JDK built-ins.
     api("org.bouncycastle:bcprov-jdk18on:1.87")
 
     // --- Transport ---

@@ -118,7 +118,13 @@ public final class LicenseVerifyOptions {
 
   /** The current time in unix seconds, from the injected clock or the system clock. */
   long now() {
-    return clock == null ? System.currentTimeMillis() / 1000L : clock.getAsLong();
+    long now = clock == null ? System.currentTimeMillis() / 1000L : clock.getAsLong();
+    // Fail closed: a negative clock would make every expiry check pass.
+    if (now < 0) {
+      throw new IllegalStateException("The verification clock returned a negative time: " + now
+          + ".");
+    }
+    return now;
   }
 
   /** Builds {@link LicenseVerifyOptions}. */
@@ -204,6 +210,10 @@ public final class LicenseVerifyOptions {
 
     /** Fixes the time used for every check; for tests and callers with a captured timestamp. */
     public Builder nowUnixSeconds(long unixSeconds) {
+      if (unixSeconds < 0) {
+        throw new IllegalArgumentException(
+            "nowUnixSeconds must not be negative; got " + unixSeconds + ".");
+      }
       this.clock = () -> unixSeconds;
       return this;
     }

@@ -50,12 +50,8 @@ public final class MachineFixtures {
    * onto this SDK's enum. Unknown names throw rather than defaulting: a fixture for a scheme this
    * map does not know about must fail loudly, not be silently verified under the wrong scheme.
    */
-  private static final Map<String, LicenseScheme> SCHEMES = Map.of(
-      "Ed25519Sign", LicenseScheme.ED25519_SIGN,
-      "EcdsaP256Sign", LicenseScheme.ECDSA_P256_SIGN,
-      "Rsa2048Pkcs1Sign", LicenseScheme.RSA_2048_PKCS1_SIGN,
-      "Rsa2048Pkcs1PssSign", LicenseScheme.RSA_2048_PKCS1_PSS_SIGN,
-      "Rsa2048JwtRs256", LicenseScheme.RSA_2048_JWT_RS256);
+  private static final Map<String, LicenseScheme> SCHEMES =
+      Map.of("MlDsa87Sign", LicenseScheme.ML_DSA_87_SIGN);
 
   private MachineFixtures() {
   }
@@ -78,8 +74,8 @@ public final class MachineFixtures {
    * sig} untouched.
    *
    * <p>The signature covers {@code enc} only, so the result is a file with a genuinely valid
-   * signature and a rewritten algorithm claim -- exactly what an attacker downgrading a v2 file to
-   * v1 would hand over.
+   * signature and a rewritten algorithm claim -- exactly what an attacker relabelling a file would
+   * hand over.
    */
   public static String withAlg(Fixture fixture, String alg) {
     ObjectNode certificate = fixture.certificate();
@@ -99,14 +95,27 @@ public final class MachineFixtures {
     return wrap(certificate);
   }
 
+  /**
+   * Re-wraps a fixture's certificate, untouched, in {@code -----BEGIN LICENSE FILE-----} markers --
+   * a genuine machine file presented to the licence-file reader.
+   */
+  public static String relabelledAsLicenseFile(Fixture fixture) {
+    return wrap(fixture.certificate(), "-----BEGIN LICENSE FILE-----",
+        "-----END LICENSE FILE-----");
+  }
+
   private static String wrap(ObjectNode certificate) {
+    return wrap(certificate, BEGIN_MARKER, END_MARKER);
+  }
+
+  private static String wrap(ObjectNode certificate, String begin, String end) {
     byte[] json;
     try {
       json = MAPPER.writeValueAsBytes(certificate);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    return BEGIN_MARKER + "\n" + Base64.getEncoder().encodeToString(json) + "\n" + END_MARKER;
+    return begin + "\n" + Base64.getEncoder().encodeToString(json) + "\n" + end;
   }
 
   private static JsonNode readJson(String resource) {
@@ -152,7 +161,7 @@ public final class MachineFixtures {
       this.entry = entry;
     }
 
-    /** The manifest key, e.g. {@code rsa_pss_encrypted_valid}. */
+    /** The manifest key, e.g. {@code ml_dsa_87_encrypted_valid}. */
     public String name() {
       return name;
     }
@@ -173,7 +182,7 @@ public final class MachineFixtures {
       }
     }
 
-    /** The full {@code alg} string the server wrote, e.g. {@code base64+ecdsa-p256+v2}. */
+    /** The full {@code alg} string the server wrote, e.g. {@code base64+ml-dsa-87}. */
     public String alg() {
       return entry.get("alg").asText();
     }
@@ -188,17 +197,12 @@ public final class MachineFixtures {
       return scheme;
     }
 
-    /** The account's public key, in whichever encoding the server distributes for the scheme. */
+    /** The account's public key as ML-DSA-87 {@code SubjectPublicKeyInfo} DER. */
     public byte[] publicKey() {
       return Base64.getDecoder().decode(publicKeyBase64());
     }
 
-    /**
-     * The account's public key as the published base64 STRING -- what a key id is a hash of.
-     *
-     * <p>Kept separate from {@link #publicKey()} deliberately: the id hashes this string, never
-     * the bytes it decodes to.
-     */
+    /** The account's public key as the server publishes it: standard base64 of the SPKI DER. */
     public String publicKeyBase64() {
       return entry.get("public_key_b64").asText();
     }
@@ -229,12 +233,7 @@ public final class MachineFixtures {
       return entry.get("fingerprint").asText();
     }
 
-    /**
-     * The {@code kid} claim the signed payload carries: the id of the account's Ed25519 key,
-     * whichever scheme signed the file (as the server derives it, {@code check_out_machine.rs}).
-     * For an Ed25519 fixture it is therefore also the id of the signing key; for the other
-     * schemes it names a key that is not the one in {@link #publicKeyBase64()}.
-     */
+    /** The {@code kid} claim the signed payload carries: the id of the signing key. */
     public String kid() {
       return entry.get("kid").asText();
     }

@@ -1,6 +1,10 @@
 package sh.tamga.sdk.docs;
 
 // README-EXAMPLE-START
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -11,7 +15,7 @@ import sh.tamga.sdk.checkout.LicenseVerifyOptions;
 import sh.tamga.sdk.checkout.OfflineCheckout;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.checkout.VerifiedLicenseAndMachine;
-import sh.tamga.sdk.proof.OfflineProofV2;
+import sh.tamga.sdk.proof.OfflineProofV3;
 
 /** The README's secure-integration example, kept compiling. */
 public final class SecureIntegration {
@@ -19,9 +23,11 @@ public final class SecureIntegration {
   private static final String ACCOUNT_ID = "YOUR-ACCOUNT-ID";
   private static final String PRODUCT_ID = "YOUR-PRODUCT-ID";
 
-  // Your account's public keys: standard base64 of the raw 32 bytes (these two are placeholders).
-  private static final String CURRENT_KEY = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
-  private static final String PREVIOUS_KEY = "2inpWwLgD/oVZFd1+x0roiKhlDOV7qBrlOLAV7e+adA=";
+  // Your account's ML-DSA-87 public keys, as GET /signing-keys publishes them: standard base64 of
+  // the 2614-byte SubjectPublicKeyInfo, about 3.5 KB each, so they ship as resources in your jar
+  // (this repository's copies are the shared test keys -- replace them).
+  private static final String CURRENT_KEY = bundledKey("/tamga-signing-keys/current.pub");
+  private static final String PREVIOUS_KEY = bundledKey("/tamga-signing-keys/previous.pub");
 
   // 1. Public keys compiled into the build. Never fetched at runtime and never merged with
   //    fetched keys. Ship the next key in a release before the account rotates, and keep the
@@ -54,16 +60,27 @@ public final class SecureIntegration {
   }
 
   // 6. A proof is only as fresh as the nonce you asked it to carry and the age you accept.
-  static void verifyProof(String proofV2, String machineId, String fingerprint, String licenseId,
+  static void verifyProof(String proof, String machineId, String fingerprint, String licenseId,
       String nonce, long trustedUnixSeconds) {
     Map<String, Object> challenge = Collections.<String, Object>singletonMap("nonce", nonce);
-    OfflineProofV2.verify(proofV2, TRUSTED_KEYS,
-        OfflineProofV2.Expected.builder(ACCOUNT_ID, machineId, fingerprint)
+    OfflineProofV3.verify(proof, TRUSTED_KEYS,
+        OfflineProofV3.Expected.builder(ACCOUNT_ID, machineId, fingerprint)
             .licenseId(licenseId)
             .productId(PRODUCT_ID)
             .dataset(challenge)
             .build(),
         Duration.ofHours(24), trustedUnixSeconds);
+  }
+
+  private static String bundledKey(String resource) {
+    try (InputStream in = SecureIntegration.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("Missing bundled signing key " + resource);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.US_ASCII).trim();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
   }
 
   private SecureIntegration() {

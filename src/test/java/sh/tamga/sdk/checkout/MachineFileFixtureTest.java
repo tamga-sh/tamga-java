@@ -59,19 +59,14 @@ class MachineFileFixtureTest {
     return MachineFixtures.all().stream().filter(Fixture::expired);
   }
 
-  static Stream<Fixture> rsaPkcs1Fixtures() {
-    return MachineFixtures.all().stream()
-        .filter(fixture -> fixture.scheme() == LicenseScheme.RSA_2048_PKCS1_SIGN);
-  }
-
   private static Machine.MachineWithClaims open(Fixture fixture, long nowUnixSeconds) {
     return MachineFile.parse(fixture.pem()).verifyWithClaims(fixture.scheme(),
         fixture.publicKey(), fixture.licenseKey(), fixture.fingerprint(), nowUnixSeconds);
   }
 
   /**
-   * The corpus must actually cover all four signing schemes and both payload encodings, otherwise
-   * a silently-truncated fixture directory would make every parameterized case below vacuous.
+   * Each manifest entry must describe the file it points at, and the corpus must cover both payload
+   * encodings, otherwise a silently-truncated fixture directory would make every case vacuous.
    */
   @ParameterizedTest
   @MethodSource("fixtures")
@@ -80,16 +75,16 @@ class MachineFileFixtureTest {
 
     String enc = fixture.certificate().get("enc").asText();
     assertThat(fixture.certificate().get("alg").asText()).isEqualTo(fixture.alg());
-    assertThat(fixture.alg()).endsWith("+v2");
-    assertThat(fixture.alg()).startsWith(fixture.encrypted() ? "aes-256-gcm+" : "base64+");
+    assertThat(fixture.alg())
+        .isEqualTo(fixture.encrypted() ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87");
+    assertThat(fixture.scheme()).isEqualTo(LicenseScheme.ML_DSA_87_SIGN);
     assertThat(enc.contains(".")).isEqualTo(fixture.encIsDotSeparated());
     assertThat(fixture.encrypted()).isEqualTo(fixture.encIsDotSeparated());
   }
 
   /**
-   * The headline case: a file the server signed verifies under the license's own scheme. Before
-   * this fix the ECDSA and RSA fixtures failed here outright -- their public keys are not X.509
-   * SPKI, which is all this SDK used to parse.
+   * The headline case: a file the server signed (aws-lc, context {@code tamga/machine-file/v1})
+   * verifies here (BouncyCastle) -- two independent ML-DSA-87 implementations agreeing.
    */
   @ParameterizedTest
   @MethodSource("fixtures")
@@ -212,82 +207,71 @@ class MachineFileFixtureTest {
   }
 
   /**
-   * M1: the {@code +v2} marker is mandatory. {@code alg} is outside the signature, so stripping it
-   * yields a file whose signature is still perfectly valid -- which is exactly why the check has to
-   * be explicit. A pre-v2 file carried no signed {@code exp} and derived its key without HKDF.
+   * {@code alg} is outside the signature, so rewriting it yields a file whose signature is still
+   * valid -- which is exactly why only the two exact ML-DSA-87 strings are accepted. Each impostor
+   * is a real signature over real bytes with only {@code alg} rewritten.
    */
   @ParameterizedTest
   @MethodSource("fixtures")
-  void algWithoutTheV2MarkerIsRejected(Fixture fixture) {
-    String downgraded = fixture.alg().substring(0, fixture.alg().lastIndexOf('+'));
-    MachineFile file = MachineFile.parse(MachineFixtures.withAlg(fixture, downgraded));
-
-    assertThatThrownBy(() -> file.verify(fixture.scheme(), fixture.publicKey()))
-        .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class);
-  }
-
-  /**
-   * The variants a substring {@code contains("...+v2")} test would wave through. Each is a real
-   * signature over real bytes with only {@code alg} rewritten, so nothing but a genuine parse
-   * stops them.
-   */
-  @ParameterizedTest
-  @MethodSource("fixtures")
-  void algThatMerelyResemblesV2IsRejected(Fixture fixture) {
-    String suffix = fixture.alg().substring(fixture.alg().indexOf('+') + 1,
-        fixture.alg().lastIndexOf('+'));
+  void algThatIsNotExactlyAnMlDsaStringIsRejected(Fixture fixture) {
     String[] impostors = {
-        fixture.alg().replace("+v2", "+v3"),
+        fixture.alg() + "+v2",
         fixture.alg() + "junk",
         "x" + fixture.alg(),
-        fixture.alg().replace("+v2", "+v2+v2"),
-        suffix + "+v2",
-        "base64+" + suffix,
-        "+" + suffix + "+v2",
-        fixture.alg() + "+",
+        fixture.alg().toUpperCase(java.util.Locale.ROOT),
+        fixture.encrypted() ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2",
+        fixture.encrypted() ? "aes-256-gcm+ecdsa-p384-sha384" : "base64+ecdsa-p384-sha384",
+        "ml-dsa-87",
+        "",
     };
 
     for (String impostor : impostors) {
       MachineFile file = MachineFile.parse(MachineFixtures.withAlg(fixture, impostor));
       assertThatThrownBy(() -> file.verify(fixture.scheme(), fixture.publicKey()))
           .describedAs("alg '%s' must be rejected", impostor)
-          .isInstanceOf(TamgaCheckoutException.class);
+          .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class);
     }
   }
 
   /**
-   * The signing suffix has to agree with the scheme the caller supplied. Both halves of the
-   * compound string carry hyphens ({@code aes-256-gcm}, {@code rsa-pss-sha256}), so a parser that
-   * splits on the wrong {@code +} passes on {@code ed25519} and quietly mismatches here.
+   * The caller's expected kind picks the FIPS 204 context, never the file. A genuine,
+   * server-signed machine file handed to the licence-file reader is refused: as it is (the reader
+   * requires its own {@code BEGIN} label) and relabelled (the signature was made under {@code
+   * tamga/machine-file/v1}, so it fails under {@code tamga/license-file/v1}).
    */
   @ParameterizedTest
   @MethodSource("fixtures")
-  void algDeclaringAnotherSchemesSuffixIsRejected(Fixture fixture) {
-    String encoding = fixture.alg().substring(0, fixture.alg().indexOf('+'));
-    String actualSuffix = fixture.alg().substring(fixture.alg().indexOf('+') + 1,
-        fixture.alg().lastIndexOf('+'));
-    String otherSuffix = "ed25519".equals(actualSuffix) ? "rsa-pss-sha256" : "ed25519";
-    MachineFile file =
-        MachineFile.parse(MachineFixtures.withAlg(fixture, encoding + "+" + otherSuffix + "+v2"));
+  void serverMachineFileIsRejectedByTheLicenseFileReader(Fixture fixture) {
+    assertThatThrownBy(() -> LicenseFile.parse(fixture.pem()))
+        .isInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
 
-    assertThatThrownBy(() -> file.verify(fixture.scheme(), fixture.publicKey()))
-        .isInstanceOf(TamgaCheckoutException.UnsupportedAlgorithmException.class);
+    LicenseFile relabelled = LicenseFile.parse(MachineFixtures.relabelledAsLicenseFile(fixture));
+    assertThat(relabelled.verify(fixture.publicKey())).isFalse();
+    String licenseKey = fixture.licenseKey() == null ? "TAMGA-ANY-KEY" : fixture.licenseKey();
+    assertThatThrownBy(() -> relabelled.verifyAndDecrypt(
+        SigningKeySet.ofPublicKeys(fixture.publicKeyBase64()), licenseKey))
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
-  /**
-   * The proof that the caller's scheme is authoritative and {@code alg} is only ever a cross-check:
-   * the server emits {@code rsa-sha256} for {@code RSA_2048_PKCS1_SIGN} and for {@code
-   * RSA_2048_JWT_RS256} alike, so these exact bytes must verify under one and be refused outright
-   * under the other.
-   */
+  /** The key set path verifies the same server files and reports the signing key. */
   @ParameterizedTest
-  @MethodSource("rsaPkcs1Fixtures")
-  void identicalRsaSha256FileVerifiesUnderPkcs1AndIsRefusedUnderJwtRs256(Fixture fixture) {
-    MachineFile file = MachineFile.parse(fixture.pem());
-    assertThat(fixture.alg()).contains("+rsa-sha256+");
+  @MethodSource("validFixtures")
+  void keySetVerificationNamesTheSigningKey(Fixture fixture) {
+    VerifiedMachineFile verified = MachineFile.parse(fixture.pem()).verifyWithClaims(
+        SigningKeySet.ofPublicKeys(fixture.publicKeyBase64()), fixture.licenseKey(),
+        fixture.fingerprint(), FIXTURE_IAT);
 
-    assertThat(file.verify(LicenseScheme.RSA_2048_PKCS1_SIGN, fixture.publicKey())).isTrue();
-    assertThatThrownBy(() -> file.verify(LicenseScheme.RSA_2048_JWT_RS256, fixture.publicKey()))
+    assertThat(verified.key().keyId()).isEqualTo(fixture.kid());
+    assertThat(verified.claims().keyId()).isEqualTo(fixture.kid());
+  }
+
+  /** Anything but the one scheme is refused before a signature is looked at. */
+  @ParameterizedTest
+  @MethodSource("fixtures")
+  void unknownSchemeIsRefused(Fixture fixture) {
+    MachineFile file = MachineFile.parse(fixture.pem());
+
+    assertThatThrownBy(() -> file.verify(LicenseScheme.UNKNOWN, fixture.publicKey()))
         .isInstanceOf(TamgaCheckoutException.SchemeNotSupportedException.class);
   }
 }

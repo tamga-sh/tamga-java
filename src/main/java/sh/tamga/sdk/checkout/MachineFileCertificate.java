@@ -20,10 +20,10 @@ final class MachineFileCertificate {
   final String sig;
 
   /**
-   * The algorithm identifier: {@code <encoding>+<signing-suffix>+v2}, e.g. {@code
-   * "aes-256-gcm+rsa-pss-sha256+v2"}. Parsed and version-gated by {@link MachineFileAlg}, and
-   * cross-checked against the caller's scheme -- but NEVER used to select the verifier, see {@link
-   * MachineFile}'s type-level remarks. It is outside the signature, so it is attacker-editable.
+   * The algorithm identifier: exactly {@code "base64+ml-dsa-87"} or {@code
+   * "aes-256-gcm+ml-dsa-87"}, matched by {@link OfflineFileAlg}. It only decides whether
+   * {@link #enc} is encrypted -- it never selects a verifier, and it is outside the signature, so
+   * it is attacker-editable.
    */
   final String alg;
 

@@ -3,12 +3,15 @@ package sh.tamga.sdk.checkout;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
-import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.junit.jupiter.api.Test;
+import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
+import sh.tamga.sdk.support.MlDsaKey;
 import sh.tamga.sdk.support.OfflineFiles;
 
 /**
@@ -20,8 +23,9 @@ class SelfSignedResponseTest {
   private static final String NONCE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   private static final String PATH = "/v1/accounts/acct/licenses/actions/validate-key";
   private static final long CREATED = 1_764_460_800L;
+  private static final ObjectMapper JSON = new ObjectMapper();
 
-  private final Ed25519PrivateKeyParameters signer = OfflineFiles.newSigningKey();
+  private final MlDsaKey signer = OfflineFiles.newSigningKey();
   private final SigningKeySet keys = OfflineFiles.keySetOf(signer);
 
   private void verifySigned(String body) {
@@ -43,27 +47,37 @@ class SelfSignedResponseTest {
 
   private void verifySignedWith(SigningKeySet trusted, String body, byte[] requestBody,
       String keyId) {
+    ResponseSignatureVerifier.verify(trusted, "post", PATH, requestBody, NONCE, 200,
+        envelope(body, requestBody, keyId, MlDsa87.Context.VALIDATION_RESPONSE));
+  }
+
+  /** Signs {@code body} the way the server does and wraps it in a {@code meta.signed} envelope. */
+  private byte[] envelope(String body, byte[] requestBody, String keyId,
+      MlDsa87.Context context) {
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-    String digest = ResponseSignatureVerifier.sha256Digest(bytes);
-    String covered = requestBody == null ? ""
-        : " \"content-digest\";req";
+    String digest = ResponseSignatureVerifier.sha512Digest(bytes);
+    String covered = requestBody == null ? "" : " \"content-digest\";req";
     String params = "(\"@status\" \"content-digest\" \"@method\";req \"@path\";req"
-        + covered + ");created=" + CREATED + ";keyid=\"" + keyId + "\";alg=\"ed25519\";nonce=\""
+        + covered + ");created=" + CREATED + ";keyid=\"" + keyId + "\";alg=\"ml-dsa-87\";nonce=\""
         + NONCE + "\"";
     String base = "\"@status\": 200\n\"content-digest\": " + digest + "\n\"@method\";req: POST\n"
         + "\"@path\";req: " + PATH + "\n"
         + (requestBody == null ? ""
-            : "\"content-digest\";req: " + ResponseSignatureVerifier.sha256Digest(requestBody)
+            : "\"content-digest\";req: " + ResponseSignatureVerifier.sha512Digest(requestBody)
                 + "\n")
         + "\"@signature-params\": " + params;
-    Ed25519Signer ed = new Ed25519Signer();
-    ed.init(true, signer);
-    byte[] message = base.getBytes(StandardCharsets.UTF_8);
-    ed.update(message, 0, message.length);
-    String signature = "sig1=:" + Base64.getEncoder().encodeToString(ed.generateSignature()) + ":";
-
-    ResponseSignatureVerifier.verify(trusted, "post", PATH, requestBody, NONCE, 200, digest,
-        "sig1=" + params, signature, bytes);
+    ObjectNode signed = JSON.createObjectNode()
+        .put("body", Base64.getEncoder().encodeToString(bytes))
+        .put("content_digest", digest)
+        .put("signature_input", "sig1=" + params)
+        .put("signature", "sig1=:" + signer.signBase64(base, context) + ":");
+    ObjectNode envelope = JSON.createObjectNode();
+    envelope.putObject("meta").set("signed", signed);
+    try {
+      return JSON.writeValueAsBytes(envelope);
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test
@@ -120,34 +134,53 @@ class SelfSignedResponseTest {
         .doesNotThrowAnyException();
   }
 
+  /**
+   * The response names a kid this set does not hold. The signature is good under the one key it
+   * does hold, and it is still refused: only the named key is ever tried.
+   */
   @Test
-  void keyIdNotInTheSetIsStillTriedAgainstEveryKey() {
-    // The response names a kid this set does not hold; the signature is good under the one key it
-    // does hold, so it verifies -- the kid only orders the search.
-    assertThatCode(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", null,
-        "0123456789abcdef")).doesNotThrowAnyException();
-  }
-
-  @Test
-  void signatureThatIsNotValidBase64IsRefused() {
-    assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys, "POST", PATH, null, NONCE, 200,
-        ResponseSignatureVerifier.sha256Digest(new byte[] {1}),
-        "sig1=(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created=1;"
-            + "keyid=\"0123456789abcdef\";alg=\"ed25519\";nonce=\"" + NONCE + "\"",
-        "sig1=:A==:", new byte[] {1}))
+  void keyIdNotInTheSetIsRefusedEvenWhenAnotherKeyWouldVerify() {
+    assertThatThrownBy(() -> verifySigned("{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", null,
+        "0123456789abcdef"))
         .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
-        .hasMessageContaining("base64");
+        .hasMessageContaining("not in the trusted key set");
   }
 
+  /** Naming another key in the set does not make the search fall through to the real signer. */
   @Test
-  void namedKeyThatDoesNotVerifyFallsBackToTheOtherKeysInTheSet() {
-    Ed25519PrivateKeyParameters other = OfflineFiles.newSigningKey();
+  void namedKeyThatDoesNotVerifyDoesNotFallBackToTheOtherKeysInTheSet() {
+    MlDsaKey other = OfflineFiles.newSigningKey();
     SigningKeySet both = OfflineFiles.keySetOf(other, signer);
     String otherKeyId = both.keyIds().get(0);
 
-    // The signature is the signer's, but the response names the other key's id.
-    assertThatCode(() -> verifySignedWith(both,
+    assertThatThrownBy(() -> verifySignedWith(both,
         "{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}", otherKeyId))
-        .doesNotThrowAnyException();
+        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("does not verify");
+  }
+
+  /** The same signature under any other FIPS 204 context is refused. */
+  @Test
+  void responseSignedUnderAnotherContextIsRefused() {
+    String body = "{\"meta\":{\"ts\":\"2025-11-30T00:00:00Z\"}}";
+    for (MlDsa87.Context context : new MlDsa87.Context[] {MlDsa87.Context.LICENSE_FILE,
+        MlDsa87.Context.MACHINE_FILE, MlDsa87.Context.OFFLINE_PROOF}) {
+      byte[] envelope = envelope(body, null, keys.keyIds().get(0), context);
+
+      assertThatThrownBy(() -> ResponseSignatureVerifier.verify(keys, "POST", PATH, null, NONCE,
+          200, envelope)).describedAs(context.value())
+          .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+    }
+  }
+
+  @Test
+  void theReturnedBytesAreTheSignedBodyExactly() {
+    String body = "{\"ts\":\"2025-11-30T00:00:00Z\",\"valid\":true}";
+
+    byte[] inner = ResponseSignatureVerifier.verify(keys, "POST", PATH, null, NONCE, 200,
+        envelope(body, null, keys.keyIds().get(0), MlDsa87.Context.VALIDATION_RESPONSE));
+
+    org.assertj.core.api.Assertions.assertThat(new String(inner, StandardCharsets.UTF_8))
+        .isEqualTo(body);
   }
 }

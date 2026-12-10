@@ -1,28 +1,22 @@
 package sh.tamga.sdk.support;
 
 import java.nio.charset.StandardCharsets;
-import java.security.PrivateKey;
 import java.security.SecureRandom;
-import java.security.Signature;
-import java.security.spec.MGF1ParameterSpec;
-import java.security.spec.PSSParameterSpec;
 import java.util.Base64;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
-import org.bouncycastle.crypto.signers.Ed25519Signer;
 import sh.tamga.sdk.crypto.AesGcm;
+import sh.tamga.sdk.crypto.MlDsa87;
 
 /**
  * Test-only helpers for building real, correctly-shaped PEM-wrapped checkout certificates ({@code
- * .lic}/{@code .machine} file bodies) -- signs with this SDK's own crypto primitives (Ed25519,
- * RSA, ECDSA, AES-GCM). These exercise the parsing/dispatch/decrypt WIRING in {@code
- * LicenseFile}/{@code MachineFile} across combinations the fixture corpus does not enumerate; the
- * crypto primitives themselves are already tested directly (including adversarial mismatched-curve
- * cases, see {@code EcdsaTest}).
+ * .lic}/{@code .machine} file bodies) -- signs with a throwaway {@link MlDsaKey} and this SDK's
+ * own AES-GCM. These exercise the parsing/decrypt WIRING in {@code LicenseFile}/{@code
+ * MachineFile} across combinations the server vectors do not enumerate; the crypto primitives
+ * themselves are tested directly (see {@code MlDsa87Test}).
  *
  * <p><b>These are not evidence that the wire format is understood correctly</b> -- a file this
  * repo encodes reproduces whatever this repo believes the format to be, which is exactly how a
- * misread format survived here for two years. Only the server-produced corpus behind {@link
- * MachineFixtures} can prove that, and machine-file format questions belong there.
+ * misread format survived here for two years. Only the server-produced vectors in {@code
+ * src/test/resources/vectors} and {@code machine-file-fixtures} can prove that.
  */
 public final class CheckoutFixture {
 
@@ -90,47 +84,22 @@ public final class CheckoutFixture {
   }
 
   /**
-   * Signs {@code enc}'s base64 STRING bytes (not decoded bytes) with an Ed25519 key, matching the
-   * real wire contract.
+   * Signs a licence file's {@code enc} STRING bytes (not decoded bytes) with ML-DSA-87 under the
+   * context {@code tamga/license-file/v1}, matching the real wire contract. The result is standard
+   * base64 of the 4627-byte signature.
    */
-  public static String ed25519Sign(String enc, Ed25519PrivateKeyParameters privateKey) {
-    byte[] message = enc.getBytes(StandardCharsets.UTF_8);
-    Ed25519Signer signer = new Ed25519Signer();
-    signer.init(true, privateKey);
-    signer.update(message, 0, message.length);
-    return Base64.getEncoder().encodeToString(signer.generateSignature());
+  public static String signLicense(String enc, MlDsaKey key) {
+    return key.signBase64(enc, MlDsa87.Context.LICENSE_FILE);
   }
 
-  /** Signs {@code enc} with ECDSA-P256/SHA-256. */
-  public static String ecdsaSign(String enc, PrivateKey privateKey) {
-    return sign(enc, privateKey, "SHA256withECDSA", false);
+  /** As {@link #signLicense}, for a machine file: context {@code tamga/machine-file/v1}. */
+  public static String signMachine(String enc, MlDsaKey key) {
+    return key.signBase64(enc, MlDsa87.Context.MACHINE_FILE);
   }
 
-  /** Signs {@code enc} with RSA-2048 PKCS#1 v1.5/SHA-256. */
-  public static String rsaPkcs1Sign(String enc, PrivateKey privateKey) {
-    return sign(enc, privateKey, "SHA256withRSA", false);
-  }
-
-  /** Signs {@code enc} with RSA-2048 PSS/SHA-256. */
-  public static String rsaPssSign(String enc, PrivateKey privateKey) {
-    return sign(enc, privateKey, "RSASSA-PSS", true);
-  }
-
-  private static String sign(String enc, PrivateKey privateKey, String algorithm, boolean pss) {
-    try {
-      byte[] message = enc.getBytes(StandardCharsets.UTF_8);
-      Signature signer = Signature.getInstance(algorithm);
-      if (pss) {
-        PSSParameterSpec pssParams =
-            new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1);
-        signer.setParameter(pssParams);
-      }
-      signer.initSign(privateKey);
-      signer.update(message);
-      return Base64.getEncoder().encodeToString(signer.sign());
-    } catch (java.security.GeneralSecurityException e) {
-      throw new IllegalStateException("CheckoutFixture signing unexpectedly failed", e);
-    }
+  /** The {@code alg} string of a plain or encrypted file. */
+  public static String alg(boolean encrypted) {
+    return encrypted ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87";
   }
 
   /** {@code wrapInPem} pre-bound to {@code .lic} file markers. */
@@ -169,9 +138,10 @@ public final class CheckoutFixture {
   /**
    * As {@link #licensePayloadJson(String, Long)}, naming the signing key the file claims.
    *
-   * <p>The {@code kid} claim is what key-set verification reads once every trusted key has failed
-   * the signature check, so a rotation test needs to control it. Pass {@code null} to omit the
-   * claim entirely, which is what a file that will not say who signed it looks like.
+   * <p>Verification never reads the {@code kid} claim of a file no trusted key verifies, and the
+   * rotation tests prove it by controlling the claim. {@code kid} is inserted into the JSON text
+   * as given, so JSON escapes such as {@code \\r\\n} reach the parsed value. Pass {@code null} to
+   * omit the claim entirely.
    */
   public static byte[] licensePayloadJson(String key, Long exp, String kid) {
     String expField = exp == null ? "" : ",\"exp\":" + exp;

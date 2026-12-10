@@ -17,37 +17,34 @@ import java.util.Objects;
  * <p>Two things about this resource are easy to get wrong.
  *
  * <p><b>The resource {@code id} IS the {@code kid}.</b> It is not a UUID like every other resource
- * this SDK decodes: the server sets {@code id: k.kid} ({@code accounts/serializer.rs:123}),
- * the same value it writes into the file's claim, with its own comment reading "The {@code kid}
- * doubles as the resource id -- it is what an offline file names." So matching a file to its key
- * needs no local hashing at all on this path. {@link sh.tamga.sdk.crypto.Ed25519#keyId(String)}
- * exists for the other direction -- a key pinned in an application binary, with no API call in
- * sight -- and as a cross-check against what the server published.
+ * this SDK decodes: the server sets the id from the same value it writes into the file's claim.
+ * So matching a file to its key needs no local hashing at all on this path. {@link
+ * sh.tamga.sdk.crypto.MlDsa87#keyId(byte[])} exists for the other direction -- a key pinned in an
+ * application binary, with no API call in sight -- and as a cross-check against what the server
+ * published.
  *
  * <p><b>{@code publicKey} is camelCase inside an otherwise snake_case attribute bag.</b> The
  * server's {@code SigningKeyAttributes} carries no {@code rename_all}; the single field rename on
- * {@code public_key} ({@code accounts/serializer.rs:111-112}) is the only exception, and {@code
- * algorithm}, {@code status}, {@code created} and {@code retired} are all bare. Reading {@code
- * public_key} here yields {@code null} and nothing else complains -- the same trap the {@link
- * Release} resource sets from the opposite direction.
+ * {@code public_key} is the only exception, and {@code algorithm}, {@code status}, {@code created}
+ * and {@code retired} are all bare. Reading {@code public_key} here yields {@code null} and
+ * nothing else complains -- the same trap the {@link Release} resource sets from the opposite
+ * direction.
  *
- * <p><b>Ed25519 only, today.</b> The table's {@code CHECK} also admits {@code rsa2048} and {@code
- * ecdsa_p256}, but {@code rotate_ed25519} is the only code path that writes a row and it hardcodes
- * {@code 'ed25519'}. The account's RSA and ECDSA signing keys are neither published here nor
- * rotated at all -- and a {@code .machine} file signed under one of those schemes still carries a
- * {@code kid} computed from the account's <em>Ed25519</em> public key, because both checkout
- * handlers derive the claim from that column whatever scheme actually signed the bytes. Treat
- * {@code kid} as meaningful for Ed25519-signed files only.
+ * <p><b>ML-DSA-87 only.</b> Every key the server publishes has {@code algorithm} {@code
+ * "ml_dsa_87"}, and {@code publicKey} is standard base64 of a 2614-byte {@code
+ * SubjectPublicKeyInfo} DER structure (a fixed 22-byte prefix and the 2592-byte raw key). Rows for
+ * any other algorithm are not something this SDK can verify with and are skipped by
+ * {@link sh.tamga.sdk.checkout.SigningKeySet#of}.
  *
- * <p><b>An empty listing is normal, not a failure.</b> {@code account_signing_keys} is written
- * only by {@code rotate_ed25519}, which backfills the current key on its way through, so an
- * account that has never rotated has no rows at all. Pin the account's published key with {@link
- * sh.tamga.sdk.checkout.SigningKeySet#ofPublicKeys} rather than treating that as an error.
+ * <p>Every account publishes its active key from creation and rotation retires rather than
+ * deletes, so the listing is never empty for an account that exists. The route still needs the
+ * {@code account.read} permission, which a license-key credential lacks: pin the account's public
+ * key with {@link sh.tamga.sdk.checkout.SigningKeySet#ofPublicKeys} in an installed application.
  */
 public final class SigningKey {
 
-  /** The {@code algorithm} value the server writes for every key it publishes today. */
-  public static final String ED25519_ALGORITHM = "ed25519";
+  /** The {@code algorithm} value the server writes for every key it publishes. */
+  public static final String ML_DSA_87_ALGORITHM = "ml_dsa_87";
 
   /** Wire {@code status} of the key currently signing new files: at most one per algorithm. */
   public static final String ACTIVE_STATUS = "active";
@@ -93,7 +90,7 @@ public final class SigningKey {
   }
 
   /**
-   * Builds an Ed25519 key record from an id and a public key the caller already holds -- a key
+   * Builds an ML-DSA-87 key record from an id and a public key the caller already holds -- a key
    * pinned in the application binary, loaded from a bundled file, or fetched by a build step.
    *
    * <p>That path matters more than it looks: the signing-keys route requires the {@code
@@ -102,13 +99,13 @@ public final class SigningKey {
    * offline. {@link sh.tamga.sdk.checkout.SigningKeySet#ofPublicKeys} derives the id for you and
    * is the usual entry point; this one is here for a caller who has both halves already.
    *
-   * @param keyId the key's id, as {@link sh.tamga.sdk.crypto.Ed25519#keyId(String)} computes it
-   *     and as an offline file's {@code kid} claim names it.
-   * @param publicKey the public key exactly as the server publishes it: standard base64 of the raw
-   *     32 bytes. Do not re-encode, trim or convert it to PEM -- the id is a hash of this string.
+   * @param keyId the key's id, as {@link sh.tamga.sdk.crypto.MlDsa87#keyId(byte[])} computes it and
+   *     as an offline file's {@code kid} claim names it.
+   * @param publicKey the public key exactly as the server publishes it: standard base64 of the
+   *     2614-byte SubjectPublicKeyInfo DER.
    */
-  public static SigningKey ed25519(String keyId, String publicKey) {
-    return new SigningKey(keyId, ED25519_ALGORITHM, publicKey, ACTIVE_STATUS, null, null);
+  public static SigningKey mlDsa87(String keyId, String publicKey) {
+    return new SigningKey(keyId, ML_DSA_87_ALGORITHM, publicKey, ACTIVE_STATUS, null, null);
   }
 
   /**
@@ -119,17 +116,12 @@ public final class SigningKey {
     return keyId;
   }
 
-  /** The signing algorithm -- {@code "ed25519"} on every row the server publishes today. */
+  /** The signing algorithm -- {@code "ml_dsa_87"} on every row the server publishes. */
   public String algorithm() {
     return algorithm;
   }
 
-  /**
-   * The public half, standard base64 of the raw key bytes, exactly as published.
-   *
-   * <p>Kept as the published string rather than decoded bytes because the string is what {@link
-   * #keyId()} hashes: normalising it changes the hash and breaks the match.
-   */
+  /** The public half, standard base64 of the SubjectPublicKeyInfo DER, exactly as published. */
   public String publicKey() {
     return publicKey;
   }
@@ -164,6 +156,21 @@ public final class SigningKey {
    */
   public boolean isRetired() {
     return RETIRED_STATUS.equals(status);
+  }
+
+  /**
+   * Whether this key may sign a live response: its {@code status} is exactly {@code "active"} and
+   * it carries no {@code retired} time. An allowlist, not the negation of {@link #isRetired()}: a
+   * missing, unknown or differently cased status is not live, so a status the server adds later
+   * never quietly counts as active. A key built with {@link #mlDsa87} (a pinned key) is live.
+   *
+   * <p>Only signed validation responses need a live key; files and proofs verify under every key
+   * in the set, retired ones included.
+   *
+   * @return {@code true} only for an active, unretired key
+   */
+  public boolean isLive() {
+    return ACTIVE_STATUS.equals(status) && retired == null;
   }
 
   @Override

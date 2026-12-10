@@ -5,12 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Collections;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +20,7 @@ import sh.tamga.sdk.model.MachineListOptions;
 import sh.tamga.sdk.model.OffsetPage;
 import sh.tamga.sdk.model.Policy;
 import sh.tamga.sdk.support.CheckoutFixture;
+import sh.tamga.sdk.support.MlDsaKey;
 
 /**
  * The server's fingerprint provenance (tamga-api 0.5.2): the four read-only machine attributes, the
@@ -279,12 +278,12 @@ class FingerprintProvenanceTest {
   // ------------------------------------------------------ signed .machine
 
   private static Machine verifiedMachine(byte[] payload) {
-    Ed25519PrivateKeyParameters key = new Ed25519PrivateKeyParameters(new SecureRandom());
+    MlDsaKey key = MlDsaKey.generate();
     String enc = CheckoutFixture.plainEnc(payload);
-    String sig = CheckoutFixture.ed25519Sign(enc, key);
-    String pem = CheckoutFixture.wrapMachinePem(enc, sig, "base64+ed25519+v2");
-    return MachineFile.parse(pem).verifyAndDecrypt(LicenseScheme.ED25519_SIGN,
-        key.generatePublicKey().getEncoded(), "unused-for-plain", "fp-signed");
+    String sig = CheckoutFixture.signMachine(enc, key);
+    String pem = CheckoutFixture.wrapMachinePem(enc, sig, CheckoutFixture.alg(false));
+    return MachineFile.parse(pem).verifyAndDecrypt(LicenseScheme.ML_DSA_87_SIGN,
+        key.publicKey(), "unused-for-plain", "fp-signed");
   }
 
   @Test

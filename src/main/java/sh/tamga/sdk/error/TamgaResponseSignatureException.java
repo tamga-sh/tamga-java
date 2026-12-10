@@ -19,8 +19,9 @@ public abstract class TamgaResponseSignatureException extends RuntimeException {
   public abstract String errorCode();
 
   /**
-   * The response carried signature headers and they did not verify: a malformed header, a wrong
-   * nonce, digest, path or key, a bad signature, or a signed time too far from the body's own.
+   * The response carried a {@code meta.signed} envelope and it did not verify: an envelope that is
+   * not exactly the four expected strings, a malformed {@code signature_input}, a wrong nonce,
+   * digest, path or key id, a bad signature, or a signed time too far from the body's own.
    */
   public static final class InvalidException extends TamgaResponseSignatureException {
     private static final long serialVersionUID = 1L;

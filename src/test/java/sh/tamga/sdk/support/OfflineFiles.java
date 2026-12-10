@@ -3,13 +3,10 @@ package sh.tamga.sdk.support;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.crypto.Hkdf;
 
@@ -30,21 +27,20 @@ public final class OfflineFiles {
   public static final long ISSUED_AT = 1_767_225_600L;
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   private OfflineFiles() {
   }
 
-  /** Returns a fresh random Ed25519 signing key. */
-  public static Ed25519PrivateKeyParameters newSigningKey() {
-    return new Ed25519PrivateKeyParameters(RANDOM);
+  /** Returns a fresh random ML-DSA-87 signing key. */
+  public static MlDsaKey newSigningKey() {
+    return MlDsaKey.generate();
   }
 
   /** Returns the key set that trusts exactly the public halves of {@code keys}. */
-  public static SigningKeySet keySetOf(Ed25519PrivateKeyParameters... keys) {
+  public static SigningKeySet keySetOf(MlDsaKey... keys) {
     String[] encoded = new String[keys.length];
     for (int i = 0; i < keys.length; i++) {
-      encoded[i] = Base64.getEncoder().encodeToString(keys[i].generatePublicKey().getEncoded());
+      encoded[i] = keys[i].publicKeyBase64();
     }
     return SigningKeySet.ofPublicKeys(encoded);
   }
@@ -94,33 +90,33 @@ public final class OfflineFiles {
   }
 
   /** A license file; plain, or encrypted under {@link #LICENSE_KEY}. */
-  public static String licensePem(Ed25519PrivateKeyParameters signer, Map<String, Object> attrs,
+  public static String licensePem(MlDsaKey signer, Map<String, Object> attrs,
       long iat, Long exp, boolean encrypted) {
     byte[] json = payload(LICENSE_ID, "licenses", attrs, iat, exp);
     String enc = encrypted
         ? CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY))
         : CheckoutFixture.plainEnc(json);
-    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2");
+    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(encrypted));
   }
 
   /** A machine file; plain, or encrypted under {@link #LICENSE_KEY} and {@link #FINGERPRINT}. */
-  public static String machinePem(Ed25519PrivateKeyParameters signer, Map<String, Object> attrs,
+  public static String machinePem(MlDsaKey signer, Map<String, Object> attrs,
       long iat, Long exp, boolean encrypted) {
     byte[] json = payload("01936f3e-0000-7000-8000-00000000e001", "machines", attrs, iat, exp);
     String enc = encrypted
         ? CheckoutFixture.machineEncryptedEnc(json,
             Hkdf.deriveMachineFileKey(LICENSE_KEY, FINGERPRINT))
         : CheckoutFixture.plainEnc(json);
-    return CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2");
+    return CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
+        CheckoutFixture.alg(encrypted));
   }
 
   /** A plain {@code .lic} wrapping an arbitrary signed payload, for malformed-payload tests. */
-  public static String plainPemOf(String payloadJson, Ed25519PrivateKeyParameters signer) {
+  public static String plainPemOf(String payloadJson, MlDsaKey signer) {
     String enc = CheckoutFixture.plainEnc(utf8(payloadJson));
-    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.ed25519Sign(enc, signer),
-        "base64+ed25519+v2");
+    return CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, signer),
+        CheckoutFixture.alg(false));
   }
 
   /** Returns the codes as a list. */
