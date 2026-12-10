@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/tamga-sh/tamga-java/compare/v1.8.0...v1.9.0) (2026-12-10)
+
+
+### Features
+
+* verify signatures with ML-DSA-87 under per-format FIPS 204 contexts ([723b9c5](https://github.com/tamga-sh/tamga-java/commit/723b9c55eee9cda3ce4ec2633acd67ad7c827e08))
+
 ## [1.8.0](https://github.com/tamga-sh/tamga-java/compare/v1.7.0...v1.8.0) (2026-12-05)
 
 
