@@ -138,9 +138,10 @@ public final class CheckoutFixture {
   /**
    * As {@link #licensePayloadJson(String, Long)}, naming the signing key the file claims.
    *
-   * <p>The {@code kid} claim is what key-set verification reads once every trusted key has failed
-   * the signature check, so a rotation test needs to control it. Pass {@code null} to omit the
-   * claim entirely, which is what a file that will not say who signed it looks like.
+   * <p>Verification never reads the {@code kid} claim of a file no trusted key verifies, and the
+   * rotation tests prove it by controlling the claim. {@code kid} is inserted into the JSON text
+   * as given, so JSON escapes such as {@code \\r\\n} reach the parsed value. Pass {@code null} to
+   * omit the claim entirely.
    */
   public static byte[] licensePayloadJson(String key, Long exp, String kid) {
     String expField = exp == null ? "" : ",\"exp\":" + exp;

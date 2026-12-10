@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -95,9 +96,13 @@ class ResponseSignatureVerifierTest {
     return VECTORS.get("cases").get(0);
   }
 
-  private static void assertInvalid(byte[] envelope) {
+  private static final String INPUT_STEP = "signature_input is not the form this request calls for";
+
+  /** Asserts the envelope is refused at {@code step}, not merely refused somewhere later. */
+  private static void assertInvalidAt(byte[] envelope, String step) {
     assertThatThrownBy(() -> verify(good(), keys(), envelope))
-        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class);
+        .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining(step);
   }
 
   @ParameterizedTest
@@ -230,8 +235,8 @@ class ResponseSignatureVerifierTest {
     for (String relaxed : new String[] {
         input.replace("alg=\"ml-dsa-87\"", "alg=\"ml-dsa-87\";tag=\"x\""),
         input + " ", " " + input, input + "\n", input.replace("sig1=", "sig2="),
-        input.replace(";nonce=", "; nonce=")}) {
-      assertInvalid(withSigned("signature_input", relaxed));
+        input.replace(";nonce=", "; nonce="), input + "\r\n", "\n" + input}) {
+      assertInvalidAt(withSigned("signature_input", relaxed), INPUT_STEP);
     }
   }
 
@@ -242,7 +247,43 @@ class ResponseSignatureVerifierTest {
     String arabicIndic = input.replaceFirst("created=[0-9]", "created=١");
 
     assertThat(arabicIndic).isNotEqualTo(input);
-    assertInvalid(withSigned("signature_input", arabicIndic));
+    assertInvalidAt(withSigned("signature_input", arabicIndic), INPUT_STEP);
+  }
+
+  /** A trailing newline would pass a find()/lookingAt() check, or a pattern ending in {@code $}. */
+  @Test
+  void signatureInputWithTrailingNewlineIsRefusedByTheFormCheck() {
+    assertInvalidAt(withSigned("signature_input", signedMember("signature_input") + "\n"),
+        INPUT_STEP);
+  }
+
+  /** {@code created} is at most 12 digits; a 13th is refused before anything is parsed. */
+  @Test
+  void createdValueOfThirteenDigitsIsRefusedByTheFormCheck() {
+    String input = signedMember("signature_input");
+    String thirteen = input.replaceFirst("created=[0-9]+", "created=1234567890123");
+    String twelve = input.replaceFirst("created=[0-9]+", "created=123456789012");
+
+    assertThat(thirteen).isNotEqualTo(input);
+    assertInvalidAt(withSigned("signature_input", thirteen), INPUT_STEP);
+    // Twelve digits pass the form and are only refused later, by the signature itself.
+    assertInvalidAt(withSigned("signature_input", twelve), "the signature does not verify");
+  }
+
+  @Test
+  void signatureWithTrailingNewlineIsRefusedByTheFormCheck() {
+    assertInvalidAt(withSigned("signature", signedMember("signature") + "\n"),
+        "signature is not the expected form");
+  }
+
+  @Test
+  void keyIdOutsideTheLowerCaseHexGrammarIsRefusedByTheFormCheck() {
+    String input = signedMember("signature_input");
+    String upper = input.replaceFirst("keyid=\"([0-9a-f]{16})\"",
+        "keyid=\"" + VECTORS.get("kid").asText().toUpperCase(Locale.ROOT) + "\"");
+
+    assertThat(upper).isNotEqualTo(input);
+    assertInvalidAt(withSigned("signature_input", upper), INPUT_STEP);
   }
 
   /** The old and every unlisted algorithm name is refused whatever the signature says. */
@@ -252,8 +293,8 @@ class ResponseSignatureVerifierTest {
 
     for (String alg : new String[] {"ecdsa-p384-sha384", "ed25519", "ecdsa-p256-sha256",
         "rsa-pss-sha512", "ML-DSA-87", "ml-dsa-65", "ml-dsa-87-v2", ""}) {
-      assertInvalid(withSigned("signature_input",
-          input.replace("alg=\"ml-dsa-87\"", "alg=\"" + alg + "\"")));
+      assertInvalidAt(withSigned("signature_input",
+          input.replace("alg=\"ml-dsa-87\"", "alg=\"" + alg + "\"")), INPUT_STEP);
     }
   }
 
@@ -285,7 +326,7 @@ class ResponseSignatureVerifierTest {
     String sha256 = "sha-256=:" + java.util.Base64.getEncoder().encodeToString(
         java.security.MessageDigest.getInstance("SHA-256").digest(body)) + ":";
 
-    assertInvalid(withSigned("content_digest", sha256));
+    assertInvalidAt(withSigned("content_digest", sha256), "content_digest does not match the body");
   }
 
   @Test

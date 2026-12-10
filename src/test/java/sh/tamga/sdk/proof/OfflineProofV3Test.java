@@ -143,10 +143,11 @@ class OfflineProofV3Test {
 
   @Test
   void malformedProofsAreFormatErrorsNotNullPointers() {
-    for (String bad : new String[] {null, "", "v1x0.abc", "v3.", "v3.a.b", "v3.a.b.c",
-        "v3.!!!.@@@"}) {
+    String valid = proof("valid");
+    for (String bad : new String[] {null, "", "v1x0.abc", "v3.", "v3.a.b.c", "v3.!!!.@@@",
+        "v3.a.b=", valid + "\n", valid + ".", "v3..x", "v3.x."}) {
       assertThatThrownBy(() -> OfflineProofV3.verify(bad, keys(), expected().build(), DAY, ISSUED))
-          .isInstanceOf(TamgaCheckoutException.class);
+          .isExactlyInstanceOf(TamgaCheckoutException.OfflineFileFormatException.class);
     }
   }
 
