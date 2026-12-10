@@ -16,6 +16,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaResponseSignatureException;
+import sh.tamga.sdk.model.SigningKey;
 import sh.tamga.sdk.model.TamgaJsonMapper;
 
 /**
@@ -40,9 +41,10 @@ import sh.tamga.sdk.model.TamgaJsonMapper;
  *
  * <p>The signature is pure ML-DSA-87 under the FIPS 204 context {@code
  * tamga/validation-response/v1}, and it is checked with the key whose {@code kid} equals the
- * signed {@code keyid} only, and never with a retired key: a response is live, so the server
- * signs it with its active key. Trying every key in the set -- or accepting a retired one that is
- * still in the set for its old files -- would let a verdict signed with a retired key pass forever,
+ * signed {@code keyid} only, and only when that key is live ({@link SigningKey#isLive()}: status
+ * exactly {@code "active"}, no {@code retired} time): a response is live, so the server signs it
+ * with its active key. Trying every key in the set -- or accepting a retired one that is still in
+ * the set for its old files -- would let a verdict signed with a retired key pass forever,
  * since nothing here reads the local clock: freshness is the distance between the signed {@code
  * created} and the {@code ts} inside the (digest-covered) body, and a stale replay fails through
  * its nonce, which the signature binds. Keys pinned with {@link SigningKeySet#ofPublicKeys} carry
@@ -133,7 +135,7 @@ public final class ResponseSignatureVerifier {
    * it carries, throwing on any failure.
    *
    * @param keys the trusted keys; only the one named by the signed {@code keyid} is used, and a
-   *     retired key is refused
+   *     key that is not live (retired, or any status but exactly {@code "active"}) is refused
    * @param method the request method
    * @param requestPath the raw path the client put on the wire, without query string; only the
    *     part from the first {@code /v1/} on is used, so a reverse proxy that prefixes a path still
@@ -185,10 +187,12 @@ public final class ResponseSignatureVerifier {
           + "', which is not in the trusted key set");
     }
     // A validation response is live: the server signs it with its active key at the moment it
-    // answers. A retired key only still verifies files and proofs issued before the rotation.
-    if (named.key().isRetired()) {
+    // answers. A retired key only still verifies files and proofs issued before the rotation, and
+    // a missing or unknown status is not "active" (the status text itself is not echoed).
+    if (!named.key().isLive()) {
       throw invalid("the response names signing key '" + keyId
-          + "', which is retired; a live response is signed by the active key");
+          + "', which is not live (retired, or not exactly status \"active\"); a live response"
+          + " is signed by the active key");
     }
     if (!MlDsa87.verify(named.publicKey(), base.getBytes(StandardCharsets.UTF_8), sig,
         MlDsa87.Context.VALIDATION_RESPONSE)) {

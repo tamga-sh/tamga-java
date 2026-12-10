@@ -198,17 +198,46 @@ class ResponseSignatureVerifierTest {
         .hasMessageContaining("which is not in the trusted key set");
   }
 
-  @Test
-  void responseSignedWithRetiredKeyIsRefusedBeforeTheSignatureIsChecked() throws IOException {
-    // Files and proofs still verify under a retired key; a live response never does.
+  /**
+   * Only a key whose status is exactly {@code "active"} and that has no {@code retired} time may
+   * sign a live response. Files and proofs still verify under every key; a live response never
+   * does under a retired, missing, unknown or differently cased status.
+   */
+  @ParameterizedTest
+  @MethodSource("nonLiveAttributes")
+  void responseSignedWithKeyThatIsNotLiveIsRefusedBeforeTheSignatureIsChecked(String attributes)
+      throws IOException {
     String kid = VECTORS.get("kid").asText();
-    SigningKeySet retired = SigningKeySet.of(Arrays.asList(
-        resource(kid, VECTORS.get("public_key_b64").asText(), "retired")));
-    assertThat(retired.contains(kid)).isTrue();
+    SigningKeySet set = SigningKeySet.of(Arrays.asList(SigningKey.fromResourceNode(
+        JSON.readTree("{\"type\":\"signing-keys\",\"id\":\"" + kid + "\",\"attributes\":{"
+            + "\"algorithm\":\"ml_dsa_87\",\"publicKey\":\""
+            + VECTORS.get("public_key_b64").asText() + "\"" + attributes + "}}"))));
+    assertThat(set.contains(kid)).isTrue();
 
-    assertThatThrownBy(() -> verify(good(), retired))
+    assertThatThrownBy(() -> verify(good(), set))
         .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
-        .hasMessageContaining("which is retired");
+        .hasMessageContaining("which is not live");
+  }
+
+  static Stream<String> nonLiveAttributes() {
+    return Stream.of(
+        ",\"status\":\"retired\"",
+        ",\"status\":\"retired\",\"retired\":\"2026-02-01T00:00:00Z\"",
+        ",\"status\":\"active\",\"retired\":\"2026-02-01T00:00:00Z\"",
+        ",\"status\":\"Active\"",
+        ",\"status\":\"ACTIVE\"",
+        ",\"status\":\"active \"",
+        ",\"status\":\"\"",
+        ",\"status\":\"pending\"",
+        ",\"status\":null",
+        ",\"status\":1",
+        "");
+  }
+
+  @Test
+  void pinnedKeyIsLiveAndVerifiesTheResponse() {
+    assertThat(new String(verify(good(), keys()), StandardCharsets.UTF_8))
+        .isEqualTo(good().get("response").get("body").asText());
   }
 
   @Test

@@ -158,6 +158,21 @@ public final class SigningKey {
     return RETIRED_STATUS.equals(status);
   }
 
+  /**
+   * Whether this key may sign a live response: its {@code status} is exactly {@code "active"} and
+   * it carries no {@code retired} time. An allowlist, not the negation of {@link #isRetired()}: a
+   * missing, unknown or differently cased status is not live, so a status the server adds later
+   * never quietly counts as active. A key built with {@link #mlDsa87} (a pinned key) is live.
+   *
+   * <p>Only signed validation responses need a live key; files and proofs verify under every key
+   * in the set, retired ones included.
+   *
+   * @return {@code true} only for an active, unretired key
+   */
+  public boolean isLive() {
+    return ACTIVE_STATUS.equals(status) && retired == null;
+  }
+
   @Override
   public boolean equals(Object other) {
     if (this == other) {

@@ -96,8 +96,9 @@ verifies ML-DSA-87 only, with no fallback and no legacy mode.
   - `SigningKeySet.of(...)` computes each key's id from its public key and skips an entry whose
     served `id` differs (listed in `skippedKeyIds()` and `mismatchedKeyIds()`); lookups use the
     computed id;
-  - a signed validation response signed with a retired key is refused (files and proofs still
-    verify under a retired key in the set);
+  - a signed validation response is accepted only under a live key: status exactly `"active"`
+    and no `retired` time (`SigningKey.isLive()`); a retired, missing or unknown status is refused.
+    Pinned keys count as live, and files and proofs still verify under every key in the set;
   - a `null` license key (`LicenseFile`) or machine fingerprint (`MachineFile`) is refused with
     `LicenseKeyRequiredException` / `FingerprintRequiredException` instead of skipping the binding,
     a `null` PEM is an `OfflineFileFormatException`, and a negative clock or proof `maxAge` is
@@ -549,8 +550,9 @@ document must be exactly that shape, a duplicated or unknown member at any level
 `body` must be padded standard base64 — then checks, in order: the `signature_input` form (five
 components when the request had a body, four when it had none), the nonce, the SHA-512 digest of
 the decoded body, the ML-DSA-87 signature under `tamga/validation-response/v1` with **the key whose
-`kid` equals `keyid` only** (no other key in the set is tried, and a retired key is refused: a
-response is signed live by the account's active key), and that the signed `created` is
+`kid` equals `keyid` only** (no other key in the set is tried, and the key must be live: status
+exactly `"active"` and no `retired` time, because a response is signed live by the account's
+active key; a retired, missing or unknown status is refused), and that the signed `created` is
 within 60 seconds of the body's own `ts`. Only then is the decoded original body handed on; any
 failure is `RESPONSE_SIGNATURE_INVALID` and nothing of the reply is returned. With `require` set, a
 `2xx` reply without an envelope is `RESPONSE_SIGNATURE_MISSING`; without it, such a reply is passed
@@ -1038,8 +1040,9 @@ Three things are worth knowing before building on this:
   tried against the signature; the claim lives inside the signed payload, so nothing reads it
   until a key has verified. Each key's id is computed from its own public key, and a fetched
   entry whose served `id` disagrees is skipped. (A signed validation response is different: its
-  `keyid` sits outside the signed body, so only the key it names is tried, and a retired key is
-  refused because a response is signed live by the active key.)
+  `keyid` sits outside the signed body, so only the key it names is tried, and only a live key --
+  status exactly `"active"`, no `retired` time -- is accepted, because a response is signed live
+  by the active key.)
 
 ### Offline proofs
 

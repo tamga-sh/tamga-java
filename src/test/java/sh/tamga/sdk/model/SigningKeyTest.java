@@ -30,6 +30,7 @@ class SigningKeyTest {
     assertThat(key.publicKey()).isEqualTo(KEY_SPKI);
     assertThat(key.status()).isEqualTo("retired");
     assertThat(key.isRetired()).isTrue();
+    assertThat(key.isLive()).isFalse();
     assertThat(key.created()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
     assertThat(key.retired()).isEqualTo(Instant.parse("2026-06-01T00:00:00Z"));
   }
@@ -53,6 +54,7 @@ class SigningKeyTest {
 
     assertThat(key.retired()).isNull();
     assertThat(key.isRetired()).isFalse();
+    assertThat(key.isLive()).isTrue();
   }
 
   @Test
@@ -66,6 +68,8 @@ class SigningKeyTest {
     assertThat(key.algorithm()).isEqualTo("ml-dsa-44");
     assertThat(key.status()).isEqualTo("compromised");
     assertThat(key.isRetired()).isFalse();
+    // Not retired, and still not live: liveness is an allowlist of exactly "active".
+    assertThat(key.isLive()).isFalse();
   }
 
   @Test
@@ -81,6 +85,7 @@ class SigningKeyTest {
     assertThat(key.keyId()).isEqualTo("51643eac9777b63a");
     assertThat(key.algorithm()).isEqualTo(SigningKey.ML_DSA_87_ALGORITHM);
     assertThat(key.status()).isEqualTo(SigningKey.ACTIVE_STATUS);
+    assertThat(key.isLive()).isTrue();
     assertThat(key.publicKey()).isEqualTo(KEY_SPKI);
     assertThat(key.created()).isNull();
     assertThat(key.retired()).isNull();
@@ -96,5 +101,25 @@ class SigningKeyTest {
     assertThat(first).isNotEqualTo(other);
     assertThat(first).isNotEqualTo("51643eac9777b63a");
     assertThat(first).isEqualTo(first);
+  }
+
+  @Test
+  void liveIsExactlyActiveWithNoRetiredTime() throws IOException {
+    String[][] cases = {
+        {"\"status\":\"active\"", "true"},
+        {"\"status\":\"active\",\"retired\":null", "true"},
+        {"\"status\":\"active\",\"retired\":\"2026-02-01T00:00:00Z\"", "false"},
+        {"\"status\":\"retired\"", "false"},
+        {"\"status\":\"Active\"", "false"},
+        {"\"status\":\"\"", "false"},
+        {"\"status\":null", "false"},
+        {"\"algorithm\":\"ml_dsa_87\"", "false"}};
+
+    for (String[] c : cases) {
+      SigningKey key = SigningKey.fromResourceNode(new ObjectMapper().readTree(
+          "{\"type\":\"signing-keys\",\"id\":\"0f0f0f0f0f0f0f0f\",\"attributes\":{" + c[0]
+              + "}}"));
+      assertThat(key.isLive()).as(c[0]).isEqualTo(Boolean.parseBoolean(c[1]));
+    }
   }
 }

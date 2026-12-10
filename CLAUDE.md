@@ -573,8 +573,10 @@ source doc for the full set, including analytics/EE items that don't touch this 
   shared by every SDK, removed the old decrypt-and-parse-to-label path and
   `UnknownSigningKeyException` with it). A signed validation response is the exception to "try
   every key": its `keyid` is outside the signed body, so only the named key is tried, and a
-  **retired** key is refused there (a response is signed live by the active key); files and
-  proofs still verify under a retired key. Every account publishes an ML-DSA-87 key from
+  key must be **live** there (`SigningKey.isLive()`: status exactly `"active"` and no `retired`
+  time; a retired, missing, unknown or differently cased status is refused, because a response is
+  signed live by the active key); pinned keys are live, and files and proofs still verify under
+  every key in the set. Every account publishes an ML-DSA-87 key from
   creation, so the old "unpublished account key" sentinel (`SigningKeyNotPublishedException`) is
   gone.
   The route needs `account.read`, which `LicenseToken` lacks, so an embedded client must pin keys
