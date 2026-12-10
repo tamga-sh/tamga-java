@@ -338,8 +338,9 @@ class MlDsaVectorsTest {
 
     assertThat(file.verify(MlDsaVectors.publicKey())).isFalse();
     assertThatThrownBy(() -> file.verifyWithClaims(
-        SigningKeySet.ofPublicKeys(MlDsaVectors.publicKeyBase64()), null, verifiedAt()))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+        SigningKeySet.ofPublicKeys(MlDsaVectors.publicKeyBase64()),
+        MlDsaVectors.encryptedLicenceKey(), verifiedAt()))
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
   // --------------------------------------------- cross-kind: the caller's kind picks the context

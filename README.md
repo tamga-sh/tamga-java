@@ -87,7 +87,25 @@ verifies ML-DSA-87 only, with no fallback and no legacy mode.
     signature headers and returns the verified original body; `isSigned(input, signature)` is
     replaced by `isSignedEnvelope(body)`;
   - `TamgaCheckoutException.SigningKeyNotPublishedException` is removed: every account publishes
-    an ML-DSA-87 key from creation.
+    an ML-DSA-87 key from creation;
+  - `TamgaCheckoutException.UnknownSigningKeyException` is removed. When no trusted key verifies a
+    file or proof the result is always `SignatureVerificationException`, whose message and
+    `trustedKeyIds()` name the key set's own ids: a file whose signature fails is never decoded,
+    decrypted or parsed, not even to read the `kid` it claims. A genuine file signed by a key your
+    set lacks therefore fails the same way as a forgery;
+  - `SigningKeySet.of(...)` computes each key's id from its public key and skips an entry whose
+    served `id` differs (listed in `skippedKeyIds()` and `mismatchedKeyIds()`); lookups use the
+    computed id;
+  - a signed validation response signed with a retired key is refused (files and proofs still
+    verify under a retired key in the set);
+  - a `null` license key (`LicenseFile`) or machine fingerprint (`MachineFile`) is refused with
+    `LicenseKeyRequiredException` / `FingerprintRequiredException` instead of skipping the binding,
+    a `null` PEM is an `OfflineFileFormatException`, and a negative clock or proof `maxAge` is
+    refused;
+  - offline files, their payloads and proofs are parsed strictly: a duplicated key, trailing
+    data, `NaN`/`Infinity`, an out-of-range number, or a signed `iat`/`exp` that is not a
+    non-negative integer is an `OfflineFileFormatException`. A certificate parse error no longer
+    quotes the file's text in its message.
 
 ### Context strings
 
@@ -472,8 +490,8 @@ What each part is for:
    attacker's own key and sign any license. Handle rotation by shipping the new public key in a
    release *before* rotating, and keep retired keys in the set. (`TamgaClient.signingKeySet()` and
    `listSigningKeys()` exist for vendor tooling and backends; a license-key credential gets `403`
-   from that route anyway.) An `UnknownSigningKeyException` in an installed application means it
-   needs a release carrying the new key — not a refetch.
+   from that route anyway.) A genuine file that fails with `SignatureVerificationException` in an
+   installed application means it needs a release carrying the new key — not a refetch.
 2. **`OfflineCheckout.verifyLicenseAndMachine`** verifies the pair together: the machine file must
    name the license file's license and policy and the caller's fingerprint, and
    `requireEncrypted` covers both. `expectedProductId` is what stops another product's genuine file
@@ -531,7 +549,8 @@ document must be exactly that shape, a duplicated or unknown member at any level
 `body` must be padded standard base64 — then checks, in order: the `signature_input` form (five
 components when the request had a body, four when it had none), the nonce, the SHA-512 digest of
 the decoded body, the ML-DSA-87 signature under `tamga/validation-response/v1` with **the key whose
-`kid` equals `keyid` only** (no other key in the set is tried), and that the signed `created` is
+`kid` equals `keyid` only** (no other key in the set is tried, and a retired key is refused: a
+response is signed live by the account's active key), and that the signed `created` is
 within 60 seconds of the body's own `ts`. Only then is the decoded original body handed on; any
 failure is `RESPONSE_SIGNATURE_INVALID` and nothing of the reply is returned. With `require` set, a
 `2xx` reply without an envelope is `RESPONSE_SIGNATURE_MISSING`; without it, such a reply is passed
@@ -963,8 +982,8 @@ days) so a checkout request can fail fast client-side.
 ### Surviving a signing-key rotation
 
 When an account rotates its ML-DSA-87 signing key, a file signed **before** the rotation is still
-authentic — but against the current key alone it fails with exactly the error a forged file
-produces. Verifying against a *key set* keeps the two apart.
+authentic — but against the current key alone it fails. Verifying against a *key set* that keeps
+the retired key verifies both.
 
 ```java
 import sh.tamga.sdk.checkout.LicenseFile;
@@ -983,13 +1002,10 @@ try {
   verified.license();
   verified.claims();
   verified.key().isRetired();  // authentic, but issued before the last rotation
-} catch (TamgaCheckoutException.UnknownSigningKeyException e) {
-  // NOT necessarily a forgery: the file names a key this set does not hold. For an installed
-  // application the remedy is a release that compiles the new public key in.
-  e.keyId();
-  e.availableKeyIds();
 } catch (TamgaCheckoutException.SignatureVerificationException e) {
-  // The named key IS in the set and the signature still fails. Refuse the file.
+  // No key in the set verifies the file: refuse it. It is forged or corrupted, or signed by a key
+  // this build does not carry -- the remedy for that is a release with the new public key.
+  e.trustedKeyIds();  // this set's own ids; nothing is read from the unverified file
 }
 ```
 
@@ -997,11 +1013,11 @@ try {
 `verifyAndDecrypt(keys, licenseKey, fingerprint)` and
 `verifyWithClaims(keys, licenseKey, fingerprint, nowUnixSeconds)`.
 
-Two conditions are distinguishable, both subclasses of `TamgaCheckoutException`:
+Two conditions come from the key set, both subclasses of `TamgaCheckoutException`:
 
 | Condition | Meaning | What to do |
 |---|---|---|
-| `UnknownSigningKeyException` | The file names a key the set does not hold. | Ship a release that compiles the new public key in — the file may well be genuine. A vendor-controlled backend may refetch its set; an installed application must not. |
+| `SignatureVerificationException` | No key in the set verifies the file. Its message and `trustedKeyIds()` list the set's own key ids. | Refuse the file. If it may be genuine and newer than your build, ship a release that compiles the new public key in; a vendor-controlled backend may refetch its set, an installed application must not. |
 | `NoUsableSigningKeyException` | The set holds no usable ML-DSA-87 key at all. | Check what was compiled in. |
 
 Three things are worth knowing before building on this:
@@ -1018,11 +1034,12 @@ Three things are worth knowing before building on this:
 - **Key sets are ML-DSA-87-only.** Only ML-DSA-87 keys are published or rotated; a key of any
   other algorithm in a fetched set is skipped (see `skippedKeyIds()`), and a pinned key that is not
   an ML-DSA-87 SPKI fails `SigningKeySet.ofPublicKeys` at startup.
-- **Signatures are checked before the `kid` claim is read.** Every key in the set is tried against
-  the signature first; the claim — which lives inside the signed payload — is only read once they
-  have all failed, and only to choose which error to report. It selects from keys you already
-  trust and can never introduce one. (A signed validation response is different: its `keyid`
-  sits outside the signed body, so only the key it names is tried.)
+- **The file's `kid` claim is never read to choose a key or an error.** Every key in the set is
+  tried against the signature; the claim lives inside the signed payload, so nothing reads it
+  until a key has verified. Each key's id is computed from its own public key, and a fetched
+  entry whose served `id` disagrees is skipped. (A signed validation response is different: its
+  `keyid` sits outside the signed body, so only the key it names is tried, and a retired key is
+  refused because a response is signed live by the active key.)
 
 ### Offline proofs
 

@@ -561,24 +561,22 @@ source doc for the full set, including analytics/EE items that don't touch this 
   `java.util.Base64.getDecoder()` rejects the `.`. Switching any of this to `getMimeDecoder()` would
   re-hide it and quietly soften the nonce/ciphertext guards; `MachineFileTest` pins the strict
   behaviour for exactly that reason.
-- **A file's `kid` is the hash of the account's ML-DSA-87 SPKI DER, and it governs the key-set
-  design.** `key_id` is `lowercase_hex(SHA-384(SPKI DER bytes)[0..8])` — 16 characters, over the
-  2614 DER **bytes**, never the base64 string (`MlDsa87.keyId`, pinned by `MlDsa87Test` against
-  the server's own vector). `GET /v1/accounts/{id}/signing-keys` serves that id as the
-  resource **`id`**, so `SigningKeySet.of` indexes by what the server sent and computes the id only
-  as a cross-check. ⚠️ Lookup matches the **served id alone** — a fleet-wide rule shared with
-  tamga-rust and tamga-dotnet. A served/computed disagreement is its own reportable condition
-  (`mismatchedKeyIds()`), never a fallback lookup: matching the computed id as a second spelling
-  would invent a rule the wire does not have and absorb the one signal that says the server's
-  metadata is wrong. It costs nothing, because keys are tried against the signature before any id
-  is consulted — the rule only decides which error a file that verified under no key reports.
-  Verification tries **every** key against the signature before reading the `kid`, never the
-  reverse: the claim lives inside the signed payload, which preserves the "authenticate before
-  parsing" rule. An unknown `kid` is `UnknownSigningKeyException`, never
-  `SignatureVerificationException` — collapsing the two is the M22 defect itself. (A signed
-  validation response is the exception: its `keyid` is outside the signed body, so only the named
-  key is tried.) Every account publishes an ML-DSA-87 key from creation, so the old "unpublished account key" sentinel
-  (`SigningKeyNotPublishedException`) is gone.
+- **A file's `kid` is the hash of the account's ML-DSA-87 SPKI DER, and the set computes it.**
+  `key_id` is `lowercase_hex(SHA-384(SPKI DER bytes)[0..8])` — 16 characters, over the 2614 DER
+  **bytes**, never the base64 string (`MlDsa87.keyId`, pinned by `MlDsa87Test` against the
+  server's own vector). `SigningKeySet.of` computes each entry's id from its SPKI and **skips** an
+  entry whose served resource `id` differs (`skippedKeyIds()` and `mismatchedKeyIds()`); `find`
+  and `contains` match the computed id. Verification tries **every** key against the signature
+  and **never reads the file's `kid`** — not to pick a key and not to pick an error. When nothing
+  verifies the result is always `SignatureVerificationException(set.keyIds())`: its message
+  carries the set's own ids only, never anything from the unverified file (a security review,
+  shared by every SDK, removed the old decrypt-and-parse-to-label path and
+  `UnknownSigningKeyException` with it). A signed validation response is the exception to "try
+  every key": its `keyid` is outside the signed body, so only the named key is tried, and a
+  **retired** key is refused there (a response is signed live by the active key); files and
+  proofs still verify under a retired key. Every account publishes an ML-DSA-87 key from
+  creation, so the old "unpublished account key" sentinel (`SigningKeyNotPublishedException`) is
+  gone.
   The route needs `account.read`, which `LicenseToken` lacks, so an embedded client must pin keys
   via `SigningKeySet.ofPublicKeys` (strict: a value that is not an ML-DSA-87 SPKI throws);
   `listSigningKeys()` is for admin-token callers.
@@ -748,8 +746,8 @@ only "some license of this account". The contract lives in
   not a flag on the refusal.
 - **Trust anchor.** A key set fetched at runtime is only trustworthy in a backend the vendor
   controls; an installed application verifies only against keys compiled into its build and never
-  merges fetched keys into that set. Do not write advice to "refetch on `UnknownSigningKey`" aimed at
-  client applications.
+  merges fetched keys into that set. Do not write advice to "refetch the key set" on a signature
+  failure aimed at client applications.
 - **`activateMachine` refuses every verdict but `VALID`** (and `HEARTBEAT_NOT_STARTED`, which a
   machine created a moment ago cannot avoid). A failed rollback delete is carried on the exception.
 - **Credentials never print**: every `AuthTransport` is a `CredentialAuth`; keep `toString()`

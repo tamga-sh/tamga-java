@@ -77,10 +77,12 @@ public final class MachineFile {
 
     MachineFileCertificate certificate;
     try {
-      certificate = TamgaJsonMapper.instance().readValue(jsonBytes, MachineFileCertificate.class);
+      certificate = TamgaJsonMapper.strictReader().forType(MachineFileCertificate.class)
+          .readValue(jsonBytes);
     } catch (IOException e) {
+      // The parser's message quotes the unverified input, so it stays on the cause only.
       throw new TamgaCheckoutException.OfflineFileFormatException(
-          "Machine file certificate JSON is malformed: " + e.getMessage(), e);
+          "Machine file certificate is not strict, well-formed JSON.", e);
     }
     // SECURITY regression (found by independent review): a well-formed-but-incomplete
     // certificate (missing enc/sig/alg, or explicit JSON nulls for them) previously reached
@@ -147,10 +149,10 @@ public final class MachineFile {
    *
    * @param scheme the license's signing scheme -- drives verifier dispatch, see type-level
    *     remarks.
-   * @param licenseKey HKDF input keying material for an encrypted file.
+   * @param licenseKey HKDF input keying material for an encrypted file; required for one.
    * @param fingerprint the target machine's fingerprint -- HKDF {@code info} for an encrypted
-   *     file. Decryption fails closed (AES-GCM auth failure) if this doesn't match the machine
-   *     the file was issued for.
+   *     file, and compared with the fingerprint signed into every file. Required: {@code null} is
+   *     refused with {@link TamgaCheckoutException.FingerprintRequiredException}.
    * @throws TamgaCheckoutException.LicenseFileExpiredException if the file's signed {@code exp}
    *     has passed -- the same distinct outcome the {@code .lic} path uses, so a caller can tell
    *     "expired, fetch a fresh one" from "forged or corrupt".
@@ -200,6 +202,7 @@ public final class MachineFile {
    */
   public Machine.MachineWithClaims verifyWithClaims(LicenseScheme scheme, byte[] publicKey,
       String licenseKey, String fingerprint, MachineVerifyOptions options) {
+    requireFingerprint(fingerprint);
     if (!verify(scheme, publicKey)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
@@ -208,19 +211,14 @@ public final class MachineFile {
 
   /**
    * Verifies against a set of trusted signing keys rather than one public key, so a file signed
-   * before the account rotated its key still verifies -- and one signed by a key the set does not
-   * hold reports {@link TamgaCheckoutException.UnknownSigningKeyException} instead of the error a
-   * forgery produces. See {@link LicenseFile#verifyWithClaims(SigningKeySet, String, long)} for
-   * the full rationale and for how to build a set.
-   *
-   * <p>The key set holds the account's ML-DSA-87 keys, and a machine file's {@code kid} names the
-   * key that signed it, so a rotation is a distinguishable outcome here exactly as it is for a
-   * {@code .lic} file.
+   * before the account rotated its key still verifies as long as the set keeps the retired key.
+   * See {@link LicenseFile#verifyWithClaims(SigningKeySet, String, long)} for the full rationale
+   * and for how to build a set.
    *
    * <p>Ordering is unchanged: every key in the set is checked against the signature over {@code
-   * enc}'s string bytes BEFORE anything inside {@code enc} is decoded, split or decrypted, and the
-   * {@code kid} claim is read only after they have all failed, purely to choose which error to
-   * report.
+   * enc}'s string bytes BEFORE anything inside {@code enc} is decoded, split or decrypted. When
+   * none verifies, the result is {@link TamgaCheckoutException.SignatureVerificationException}
+   * naming the set's own key ids; nothing in the unverified file is read to choose the error.
    */
   public VerifiedMachineFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       String fingerprint, long nowUnixSeconds) {
@@ -234,18 +232,28 @@ public final class MachineFile {
    */
   public VerifiedMachineFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       String fingerprint, MachineVerifyOptions options) {
-    boolean encrypted = OfflineFileAlg.requireEncrypted(certificate.alg, "machine file");
+    requireFingerprint(fingerprint);
+    OfflineFileAlg.requireEncrypted(certificate.alg, "machine file");
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
     byte[] message = certificate.enc.getBytes(StandardCharsets.UTF_8);
 
     SigningKeySet.Entry entry = SigningKeySelection.resolve(signingKeys,
         publicKey -> signature != null
-            && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.MACHINE_FILE),
-        () -> unverifiedKeyId(encrypted, licenseKey, fingerprint));
+            && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.MACHINE_FILE));
 
     Machine.MachineWithClaims result = decodeVerified(licenseKey, fingerprint, options);
     return new VerifiedMachineFile(result.machine(), result.claims(), entry.key(), result.raw());
+  }
+
+  /**
+   * The fingerprint is the only thing that binds a machine file to one machine, so a verification
+   * without one would skip that binding. Refused up front.
+   */
+  private static void requireFingerprint(String fingerprint) {
+    if (fingerprint == null) {
+      throw new TamgaCheckoutException.FingerprintRequiredException();
+    }
   }
 
   private Machine.MachineWithClaims decodeVerified(String licenseKey, String fingerprint,
@@ -256,10 +264,8 @@ public final class MachineFile {
     }
     byte[] jsonBytes;
     if (encrypted) {
-      if (licenseKey == null || fingerprint == null) {
-        throw new TamgaCheckoutException(
-            "The license key and the machine fingerprint are required to decrypt an encrypted"
-                + " machine file.");
+      if (licenseKey == null) {
+        throw new TamgaCheckoutException.LicenseKeyRequiredException();
       }
       byte[] key = Hkdf.deriveMachineFileKey(licenseKey, fingerprint);
       jsonBytes = EncryptedPayloadDecryptor.decryptDotSeparated(certificate.enc, key,
@@ -284,7 +290,7 @@ public final class MachineFile {
 
     // A plain machine file can be copied to any number of machines, and its signature is equally
     // good on all of them: the fingerprint inside is the only thing that binds it to one.
-    if (fingerprint != null && !fingerprint.equals(machine.fingerprint())) {
+    if (!fingerprint.equals(machine.fingerprint())) {
       throw new TamgaCheckoutException.FingerprintMismatchException();
     }
 
@@ -336,25 +342,6 @@ public final class MachineFile {
       throw new TamgaCheckoutException.PolicyMismatchException(
           "The machine file was issued under policy '" + machine.policyId()
               + "', which is not one of the expected policies.", machine.policyId());
-    }
-  }
-
-  private String unverifiedKeyId(boolean encrypted, String licenseKey, String fingerprint) {
-    try {
-      byte[] jsonBytes;
-      if (encrypted) {
-        jsonBytes = EncryptedPayloadDecryptor.decryptDotSeparated(certificate.enc,
-            Hkdf.deriveMachineFileKey(licenseKey, fingerprint), "Encrypted machine file");
-      } else {
-        jsonBytes = Base64Codec.decodeOrNull(certificate.enc);
-        if (jsonBytes == null) {
-          return null;
-        }
-      }
-      JsonNode kid = TamgaJsonMapper.instance().readTree(jsonBytes).path("meta").get("kid");
-      return kid == null || kid.isNull() ? null : kid.asText();
-    } catch (IOException | RuntimeException e) {
-      return null;
     }
   }
 }

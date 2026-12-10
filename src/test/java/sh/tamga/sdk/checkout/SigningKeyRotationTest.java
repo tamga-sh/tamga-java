@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.crypto.Hkdf;
 import sh.tamga.sdk.crypto.MlDsa87;
@@ -63,6 +64,24 @@ class SigningKeyRotationTest {
         CheckoutFixture.alg(false));
   }
 
+  /**
+   * Asserts the one outcome of a file no trusted key verifies: exactly a signature failure whose
+   * trusted ids are the set's, and whose message never carries the {@code kid} the file claims.
+   */
+  private static void assertUntrustedSignature(ThrowingCallable call, String claimedKeyId,
+      String... trustedKeyIds) {
+    assertThatThrownBy(call)
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class)
+        .hasMessageContaining("(key ids: " + String.join(", ", trustedKeyIds) + ")")
+        .satisfies(e -> {
+          assertThat(((TamgaCheckoutException.SignatureVerificationException) e).trustedKeyIds())
+              .containsExactly(trustedKeyIds);
+          if (claimedKeyId != null) {
+            assertThat(e.getMessage()).doesNotContain(claimedKeyId);
+          }
+        });
+  }
+
   // ------------------------------------------------------------- the defect
 
   @Test
@@ -103,33 +122,56 @@ class SigningKeyRotationTest {
         .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
-  // -------------------------------------------- the two distinct outcomes
+  // ------------------------------------------- when no trusted key verifies
 
   @Test
-  void keyIdTheSetDoesNotHoldIsNotReportedAsForgery() {
+  void fileSignedByKeyTheSetLacksIsSignatureFailureNamingOnlyTheSet() {
+    // The file is genuine, just signed by a key this set does not hold. Its kid is never read to
+    // say so: the only outcome is the signature failure, naming the set's own ids.
     MlDsaKey missing = generateKey();
     MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
     String claimed = missing.keyId();
     String pem = licensePem(missing, claimed);
 
-    assertThatThrownBy(
-        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L))
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
-        .isNotInstanceOf(TamgaCheckoutException.SignatureVerificationException.class)
-        .satisfies(e -> {
-          TamgaCheckoutException.UnknownSigningKeyException unknown =
-              (TamgaCheckoutException.UnknownSigningKeyException) e;
-          assertThat(unknown.keyId()).isEqualTo(claimed);
-          assertThat(unknown.availableKeyIds())
-              .containsExactly(held.keyId());
-        });
+    assertUntrustedSignature(
+        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L),
+        claimed, held.keyId());
+  }
+
+  /**
+   * A {@code kid} a forger controls: a CRLF that would split a log line or a header, a marker, and
+   * enough padding to flood a message. Written as JSON escapes, so the parsed claim holds a real
+   * CR and LF.
+   */
+  private static final String HOSTILE_KID_JSON =
+      "evil\\r\\nInjected-Header: yes " + String.join("", Collections.nCopies(4096, "a"));
+
+  @Test
+  void hostileKidInFileSignedByAnUntrustedKeyNeverReachesTheError() {
+    MlDsaKey untrusted = generateKey();
+    MlDsaKey held = generateKey();
+    SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
+    String plain = licensePem(untrusted, HOSTILE_KID_JSON);
+    byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null, HOSTILE_KID_JSON);
+    String enc = CheckoutFixture.encryptedEnc(json, Hkdf.deriveLicenseFileKey(LICENSE_KEY));
+    String encrypted = CheckoutFixture.wrapLicensePem(enc,
+        CheckoutFixture.signLicense(enc, untrusted), CheckoutFixture.alg(true));
+    String machine = machinePem(untrusted, HOSTILE_KID_JSON);
+
+    for (ThrowingCallable call : new ThrowingCallable[] {
+        () -> LicenseFile.parse(plain).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L),
+        () -> LicenseFile.parse(encrypted).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L),
+        () -> MachineFile.parse(machine).verifyWithClaims(keys, LICENSE_KEY, FINGERPRINT, 1L)}) {
+      assertUntrustedSignature(call, "Injected-Header", held.keyId());
+      assertThatThrownBy(call).satisfies(e -> assertThat(e.getMessage())
+          .doesNotContain("\r").doesNotContain("\n").doesNotContain("evil")
+          .doesNotContain("aaaaaaaa").hasSizeLessThan(600));
+    }
   }
 
   @Test
-  void tamperedFileNamingHeldKeyStaysSignatureFailure() {
-    // The other half of the distinction: the named key is right here and the signature still
-    // fails. That is tampering, and reporting it as a stale key set would be the worse mistake.
+  void tamperedFileNamingHeldKeyIsSignatureFailure() {
     MlDsaKey key = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
         key.keyId());
@@ -138,23 +180,21 @@ class SigningKeyRotationTest {
     String pem = CheckoutFixture.wrapLicensePem(enc, forgedSignature, CheckoutFixture.alg(false));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(key));
 
-    assertThatThrownBy(
-        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class)
-        .isNotInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class);
+    assertUntrustedSignature(
+        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L),
+        null, key.keyId());
   }
 
   @Test
   void fileThatNamesNoKeyAtAllIsSignatureFailure() {
-    // No claim to act on, so there is nothing that distinguishes it from a forgery.
     MlDsaKey signer = generateKey();
     MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
     String pem = licensePem(signer, null);
 
-    assertThatThrownBy(
-        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+    assertUntrustedSignature(
+        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L),
+        null, held.keyId());
   }
 
   @Test
@@ -190,31 +230,39 @@ class SigningKeyRotationTest {
   }
 
   @Test
-  void mislabelledKeyStillVerifiesItsOwnFilesDespiteTheStrictLookup() {
-    // What the strict served-id lookup does NOT cost, asserted against a real file rather than
-    // against a map lookup. The account's published row carries the wrong id -- a server-side
-    // fault a client cannot fix -- while the file's kid names the id the key really has. Keys are
-    // tried against the signature before any id is consulted, so this still verifies, and the
-    // served-id rule only decides which error a file that verified under NO key would report.
-    //
-    // The version of this test in SigningKeySetTest asserted a lookup and never reached
-    // verifyWithClaims, so it stayed green under the kid-first mutation it names. This one dies
-    // under it: kid-first would look for "deadbeefdeadbeef", find no entry named by the file's
-    // kid, and refuse a file that is genuinely signed by a key in hand.
+  void keyServedUnderAnIdThatIsNotItsOwnIsSkippedAndReported() {
+    // The account's published row carries the wrong id -- a server-side fault a client cannot
+    // fix, and no client can tell which of the two ids the account meant. The set computes ids
+    // from the keys themselves, so the row is skipped and reported rather than trusted.
     MlDsaKey signer = generateKey();
-    String realKeyId = signer.keyId();
     SigningKeySet keys = SigningKeySet.of(Collections.singletonList(
         SigningKey.mlDsa87("deadbeefdeadbeef", publicKeyBase64(signer))));
-    String pem = licensePem(signer, realKeyId);
+    String pem = licensePem(signer, signer.keyId());
+
+    assertThat(keys.size()).isZero();
+    assertThat(keys.skippedKeyIds()).containsExactly("deadbeefdeadbeef");
+    assertThat(keys.mismatchedKeyIds()).containsExactly("deadbeefdeadbeef");
+    assertThat(keys.contains("deadbeefdeadbeef")).isFalse();
+    assertThat(keys.contains(signer.keyId())).isFalse();
+    assertThatThrownBy(
+        () -> LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L))
+        .isExactlyInstanceOf(TamgaCheckoutException.NoUsableSigningKeyException.class);
+  }
+
+  @Test
+  void keyServedUnderItsOwnIdVerifiesAndIsReportedUnderThatId() {
+    MlDsaKey signer = generateKey();
+    SigningKeySet keys = SigningKeySet.of(Collections.singletonList(
+        SigningKey.mlDsa87(signer.keyId(), publicKeyBase64(signer))));
+    String pem = licensePem(signer, signer.keyId());
 
     VerifiedLicenseFile verified =
         LicenseFile.parse(pem).verifyWithClaims(keys, LICENSE_KEY, 1_767_225_600L);
 
-    assertThat(verified.license().id()).isEqualTo("lic_123");
-    assertThat(verified.claims().keyId()).isEqualTo(realKeyId);
-    // The entry that verified is the mislabelled one, reported under the id the server served.
-    assertThat(verified.key().keyId()).isEqualTo("deadbeefdeadbeef");
-    assertThat(keys.mismatchedKeyIds()).containsExactly("deadbeefdeadbeef");
+    assertThat(verified.key().keyId()).isEqualTo(signer.keyId());
+    assertThat(keys.keyIds()).containsExactly(signer.keyId());
+    assertThat(keys.mismatchedKeyIds()).isEmpty();
+    assertThat(keys.skippedKeyIds()).isEmpty();
   }
 
   // ------------------------------------------------------ encrypted files
@@ -253,9 +301,9 @@ class SigningKeyRotationTest {
   }
 
   @Test
-  void unreadableClaimOnUnverifiableFileDegradesToSignatureFailure() {
-    // The kid probe runs on bytes nothing vouched for, and here it cannot even be decrypted. The
-    // honest answer is the plain signature failure, not a guess about which key was meant.
+  void unverifiableFileWithTheWrongLicenseKeyIsSignatureFailureNotDecryptionOne() {
+    // Signature first: with the wrong license key the payload could not be decrypted either, but
+    // nothing tries -- the answer is the signature failure, never a hint about the payload.
     MlDsaKey signer = generateKey();
     MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
@@ -265,8 +313,8 @@ class SigningKeyRotationTest {
         CheckoutFixture.alg(true));
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
 
-    assertThatThrownBy(() -> LicenseFile.parse(pem).verifyWithClaims(keys, "WRONG-KEY", 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+    assertUntrustedSignature(() -> LicenseFile.parse(pem).verifyWithClaims(keys, "WRONG-KEY", 1L),
+        signer.keyId(), held.keyId());
   }
 
   // -------------------------------------------------- claims still enforced
@@ -344,18 +392,14 @@ class SigningKeyRotationTest {
   }
 
   @Test
-  void unknownKeyIdOnMachineFileIsNotReportedAsForgery() {
+  void machineFileSignedByKeyTheSetLacksIsSignatureFailureNamingOnlyTheSet() {
     MlDsaKey missing = generateKey();
     MlDsaKey held = generateKey();
     SigningKeySet keys = SigningKeySet.ofPublicKeys(publicKeyBase64(held));
     String pem = machinePem(missing, "0f0f0f0f0f0f0f0f");
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
-        .verifyWithClaims(keys, LICENSE_KEY, FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
-        .satisfies(e -> assertThat(
-            ((TamgaCheckoutException.UnknownSigningKeyException) e).keyId())
-            .isEqualTo("0f0f0f0f0f0f0f0f"));
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
+        .verifyWithClaims(keys, LICENSE_KEY, FINGERPRINT, 1L), "0f0f0f0f0f0f0f0f", held.keyId());
   }
 
   @Test
@@ -399,23 +443,21 @@ class SigningKeyRotationTest {
   }
 
   @Test
-  void licenseFileWhoseEncIsNotBase64FallsBackToTheSignatureFailure() {
-    // The kid probe cannot even decode the payload, so there is nothing to tell the caller beyond
-    // "this did not verify". Guessing at a key set problem here would be an invention.
+  void licenseFileWhoseEncIsNotBase64IsSignatureFailure() {
     MlDsaKey held = generateKey();
     String pem = CheckoutFixture.wrapLicensePem("!!!not base64!!!",
         Base64.getEncoder().encodeToString(new byte[MlDsa87.SIGNATURE_LENGTH]),
         CheckoutFixture.alg(false));
 
-    assertThatThrownBy(() -> LicenseFile.parse(pem)
-        .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+    assertUntrustedSignature(() -> LicenseFile.parse(pem)
+        .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L),
+        null, held.keyId());
   }
 
   @Test
-  void encryptedLicenseFileSignedByAnAbsentKeyIsStillDistinguishable() {
-    // The probe has to decrypt to read the claim here, and it can: the license key is right. So a
-    // rotated-away key stays distinguishable even when the payload is encrypted.
+  void encryptedLicenseFileSignedByAnAbsentKeyIsNeverDecryptedToLabelTheFailure() {
+    // The license key is right, so the payload could be decrypted -- and is not: a file whose
+    // signature fails is never decrypted or parsed, so its kid cannot reach the error.
     MlDsaKey missing = generateKey();
     MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.licensePayloadJson(LICENSE_KEY, null,
@@ -424,55 +466,49 @@ class SigningKeyRotationTest {
     String pem = CheckoutFixture.wrapLicensePem(enc, CheckoutFixture.signLicense(enc, missing),
         CheckoutFixture.alg(true));
 
-    assertThatThrownBy(() -> LicenseFile.parse(pem)
-        .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L))
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
-        .satisfies(e -> assertThat(
-            ((TamgaCheckoutException.UnknownSigningKeyException) e).keyId())
-            .isEqualTo(missing.keyId()));
+    assertUntrustedSignature(() -> LicenseFile.parse(pem)
+        .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY, 1L),
+        missing.keyId(), held.keyId());
   }
 
   @Test
-  void machineFileWhoseEncIsNotBase64FallsBackToTheSignatureFailure() {
+  void machineFileWhoseEncIsNotBase64IsSignatureFailure() {
     MlDsaKey held = generateKey();
     String pem = CheckoutFixture.wrapMachinePem("!!!not base64!!!",
         Base64.getEncoder().encodeToString(new byte[MlDsa87.SIGNATURE_LENGTH]),
         CheckoutFixture.alg(false));
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
-            FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+            FINGERPRINT, 1L), null, held.keyId());
   }
 
   @Test
-  void machineFileWithNoKeyIdClaimFallsBackToTheSignatureFailure() {
+  void machineFileWithNoKeyIdClaimIsSignatureFailure() {
     MlDsaKey signer = generateKey();
     MlDsaKey held = generateKey();
     String pem = machinePem(signer, null);
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
-            FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+            FINGERPRINT, 1L), null, held.keyId());
   }
 
   @Test
-  void machineFileWhosePayloadIsNotJsonFallsBackToTheSignatureFailure() {
+  void machineFileWhosePayloadIsNotJsonIsSignatureFailure() {
     MlDsaKey signer = generateKey();
     MlDsaKey held = generateKey();
     String enc = CheckoutFixture.plainEnc("not json at all".getBytes(StandardCharsets.UTF_8));
     String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
         CheckoutFixture.alg(false));
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
-            FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+            FINGERPRINT, 1L), null, held.keyId());
   }
 
   @Test
-  void encryptedMachineFileSignedByAnAbsentKeyIsStillDistinguishable() {
+  void encryptedMachineFileSignedByAnAbsentKeyIsNeverDecryptedToLabelTheFailure() {
     MlDsaKey missing = generateKey();
     MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, "0f0f0f0f0f0f0f0f");
@@ -481,16 +517,13 @@ class SigningKeyRotationTest {
     String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, missing),
         CheckoutFixture.alg(true));
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
-            FINGERPRINT, 1L))
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class);
+            FINGERPRINT, 1L), "0f0f0f0f0f0f0f0f", held.keyId());
   }
 
   @Test
-  void encryptedMachineFileWithTheWrongFingerprintFallsBackToTheSignatureFailure() {
-    // The probe cannot decrypt without the right fingerprint, so it reports nothing and the plain
-    // signature failure stands.
+  void encryptedMachineFileWithTheWrongFingerprintIsSignatureFailure() {
     MlDsaKey signer = generateKey();
     MlDsaKey held = generateKey();
     byte[] json = CheckoutFixture.machinePayloadJson(FINGERPRINT, null, "0f0f0f0f0f0f0f0f");
@@ -499,9 +532,8 @@ class SigningKeyRotationTest {
     String pem = CheckoutFixture.wrapMachinePem(enc, CheckoutFixture.signMachine(enc, signer),
         CheckoutFixture.alg(true));
 
-    assertThatThrownBy(() -> MachineFile.parse(pem)
+    assertUntrustedSignature(() -> MachineFile.parse(pem)
         .verifyWithClaims(SigningKeySet.ofPublicKeys(publicKeyBase64(held)), LICENSE_KEY,
-            "wrong-fingerprint", 1L))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+            "wrong-fingerprint", 1L), null, held.keyId());
   }
 }

@@ -177,22 +177,50 @@ class ResponseSignatureVerifierTest {
    * and the wrong key under the named one: a verifier that fell back to every key would pass.
    */
   @Test
-  void theNamedKeyAloneIsTriedNeverTheRestOfTheSet() throws IOException {
+  void misfiledServedIdsCannotPointTheNamedKidAtAnotherKey() throws IOException {
+    // A fetched set that serves the vector kid for the OTHER key (and the vector key under a
+    // made-up id) is the server mislabelling its keys. Ids are computed from the keys, so both
+    // rows are skipped and the named key is simply not in the set.
     String kid = VECTORS.get("kid").asText();
     SigningKeySet misfiled = SigningKeySet.of(Arrays.asList(
-        resource(kid, VECTORS.get("other_public_key_b64").asText()),
-        resource("0123456789abcdef", VECTORS.get("public_key_b64").asText())));
-    assertThat(misfiled.contains(kid)).isTrue();
+        resource(kid, VECTORS.get("other_public_key_b64").asText(), "active"),
+        resource("0123456789abcdef", VECTORS.get("public_key_b64").asText(), "active")));
+    assertThat(misfiled.contains(kid)).isFalse();
+    assertThat(misfiled.mismatchedKeyIds()).containsExactly(kid, "0123456789abcdef");
 
     assertThatThrownBy(() -> verify(good(), misfiled))
-        .isInstanceOf(TamgaResponseSignatureException.InvalidException.class)
-        .hasMessageContaining("does not verify");
+        .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("which is not in the trusted key set");
   }
 
-  private static SigningKey resource(String id, String publicKey) throws IOException {
+  @Test
+  void responseSignedWithRetiredKeyIsRefusedBeforeTheSignatureIsChecked() throws IOException {
+    // Files and proofs still verify under a retired key; a live response never does.
+    String kid = VECTORS.get("kid").asText();
+    SigningKeySet retired = SigningKeySet.of(Arrays.asList(
+        resource(kid, VECTORS.get("public_key_b64").asText(), "retired")));
+    assertThat(retired.contains(kid)).isTrue();
+
+    assertThatThrownBy(() -> verify(good(), retired))
+        .isExactlyInstanceOf(TamgaResponseSignatureException.InvalidException.class)
+        .hasMessageContaining("which is retired");
+  }
+
+  @Test
+  void theSameKeyServedAsActiveVerifies() throws IOException {
+    String kid = VECTORS.get("kid").asText();
+    SigningKeySet active = SigningKeySet.of(Arrays.asList(
+        resource(kid, VECTORS.get("public_key_b64").asText(), "active")));
+
+    assertThat(new String(verify(good(), active), StandardCharsets.UTF_8))
+        .isEqualTo(good().get("response").get("body").asText());
+  }
+
+  private static SigningKey resource(String id, String publicKey, String status)
+      throws IOException {
     return SigningKey.fromResourceNode(JSON.readTree("{\"type\":\"signing-keys\",\"id\":\"" + id
         + "\",\"attributes\":{\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"" + publicKey
-        + "\",\"status\":\"active\"}}"));
+        + "\",\"status\":\"" + status + "\"}}"));
   }
 
   @Test

@@ -1,7 +1,5 @@
 package sh.tamga.sdk.checkout;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import java.io.IOException;
@@ -42,10 +40,13 @@ import sh.tamga.sdk.model.TamgaJsonMapper;
  *
  * <p>The signature is pure ML-DSA-87 under the FIPS 204 context {@code
  * tamga/validation-response/v1}, and it is checked with the key whose {@code kid} equals the
- * signed {@code keyid} only. Trying every key in the set would let a verdict signed with a retired
- * key that is still in the set pass forever, since nothing here reads the local clock: freshness is
- * the distance between the signed {@code created} and the {@code ts} inside the (digest-covered)
- * body, and a stale replay fails through its nonce, which the signature binds.
+ * signed {@code keyid} only, and never with a retired key: a response is live, so the server
+ * signs it with its active key. Trying every key in the set -- or accepting a retired one that is
+ * still in the set for its old files -- would let a verdict signed with a retired key pass forever,
+ * since nothing here reads the local clock: freshness is the distance between the signed {@code
+ * created} and the {@code ts} inside the (digest-covered) body, and a stale replay fails through
+ * its nonce, which the signature binds. Keys pinned with {@link SigningKeySet#ofPublicKeys} carry
+ * no status and count as active.
  *
  * <p>Most applications never call this directly -- configure {@code
  * TamgaClient.Builder#responseSigning}. It is public so the vectors in this repository's tests, and
@@ -79,9 +80,7 @@ public final class ResponseSignatureVerifier {
    * Refuses a duplicated key anywhere in the document and anything after its root value, so a
    * relay cannot smuggle a second {@code meta} or {@code signed} past the strict shape check.
    */
-  private static final ObjectReader STRICT_READER = TamgaJsonMapper.instance().reader()
-      .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-      .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+  private static final ObjectReader STRICT_READER = TamgaJsonMapper.strictReader();
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -133,7 +132,8 @@ public final class ResponseSignatureVerifier {
    * Verifies a signed response envelope against {@code keys} and returns the original body bytes
    * it carries, throwing on any failure.
    *
-   * @param keys the trusted keys; only the one named by the signed {@code keyid} is used
+   * @param keys the trusted keys; only the one named by the signed {@code keyid} is used, and a
+   *     retired key is refused
    * @param method the request method
    * @param requestPath the raw path the client put on the wire, without query string; only the
    *     part from the first {@code /v1/} on is used, so a reverse proxy that prefixes a path still
@@ -183,6 +183,12 @@ public final class ResponseSignatureVerifier {
     if (named == null) {
       throw invalid("the response names signing key '" + keyId
           + "', which is not in the trusted key set");
+    }
+    // A validation response is live: the server signs it with its active key at the moment it
+    // answers. A retired key only still verifies files and proofs issued before the rotation.
+    if (named.key().isRetired()) {
+      throw invalid("the response names signing key '" + keyId
+          + "', which is retired; a live response is signed by the active key");
     }
     if (!MlDsa87.verify(named.publicKey(), base.getBytes(StandardCharsets.UTF_8), sig,
         MlDsa87.Context.VALIDATION_RESPONSE)) {
@@ -294,7 +300,7 @@ public final class ResponseSignatureVerifier {
   private static long bodyTimestamp(byte[] body) {
     JsonNode root;
     try {
-      root = TamgaJsonMapper.instance().readTree(body);
+      root = STRICT_READER.readTree(body);
     } catch (IOException e) {
       throw invalid("the body is not valid JSON");
     }

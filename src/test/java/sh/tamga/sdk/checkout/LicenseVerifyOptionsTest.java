@@ -163,8 +163,7 @@ class LicenseVerifyOptionsTest {
         OfflineFiles.ISSUED_AT, null, false);
 
     assertThatThrownBy(() -> verify(pem, options().requireEncrypted(true).build()))
-        .isInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class)
-        .isNotInstanceOf(TamgaCheckoutException.EncryptionRequiredException.class);
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
   @Test

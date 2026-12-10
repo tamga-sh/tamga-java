@@ -9,6 +9,10 @@ final class PemEnvelope {
   }
 
   static String strip(String pem, String beginMarker, String endMarker) {
+    if (pem == null) {
+      throw new TamgaCheckoutException.OfflineFileFormatException(
+          "The offline file is null; expected a '" + beginMarker + "' block.");
+    }
     String trimmed = pem.strip();
     if (!trimmed.startsWith(beginMarker)) {
       throw new TamgaCheckoutException.OfflineFileFormatException(

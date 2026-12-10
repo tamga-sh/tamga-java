@@ -1,6 +1,5 @@
 package sh.tamga.sdk.checkout;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -86,10 +85,12 @@ public final class LicenseFile {
 
     LicenseFileCertificate certificate;
     try {
-      certificate = TamgaJsonMapper.instance().readValue(jsonBytes, LicenseFileCertificate.class);
+      certificate = TamgaJsonMapper.strictReader().forType(LicenseFileCertificate.class)
+          .readValue(jsonBytes);
     } catch (IOException e) {
+      // The parser's message quotes the unverified input, so it stays on the cause only.
       throw new TamgaCheckoutException.OfflineFileFormatException(
-          "License file certificate JSON is malformed: " + e.getMessage(), e);
+          "License file certificate is not strict, well-formed JSON.", e);
     }
     // SECURITY regression (found by independent review): a well-formed-but-incomplete
     // certificate (missing enc/sig/alg, or explicit JSON nulls for them) previously reached
@@ -131,32 +132,25 @@ public final class LicenseFile {
    * {@code alg} indicates AES-256-GCM) or plain-decodes the {@code enc} payload, and parses the
    * embedded {@code {"data": <LicenseResource>}} JSON into a {@link License}.
    *
-   * @param licenseKey used to derive the AES-256-GCM key (via {@code Hkdf}) for an encrypted
-   *     file. Ignored for a plain (unencrypted) file, but still required for a uniform call shape
-   *     across both cases.
+   * @param licenseKey the license key the caller holds: it derives the AES-256-GCM key (via
+   *     {@code Hkdf}) for an encrypted file, and for a plain file it must equal the key the file
+   *     was issued to. Required for both; {@code null} is refused.
    */
   public License verifyAndDecrypt(byte[] publicKey, String licenseKey) {
     return verifyWithClaims(publicKey, licenseKey, LicenseVerifyOptions.defaults()).license();
   }
 
   /**
-   * As {@link #verifyAndDecrypt(byte[], String)}, choosing the key from a set of trusted keys by
-   * the file's own {@code kid} claim -- so a file signed before the account rotated its signing
-   * key still verifies, and one signed by a key the set does not hold is reported as such rather
-   * than as a forgery.
+   * As {@link #verifyAndDecrypt(byte[], String)}, against a set of trusted keys -- so a file
+   * signed before the account rotated its signing key still verifies, as long as the set keeps the
+   * retired key.
    *
-   * <p>This is what makes a key rotation survivable. Against a single key the two outcomes are one
-   * error; through a key set they are distinct:
-   *
-   * <ul>
-   *   <li>no key in the set verifies and the file names one the set does not hold -&gt; {@link
-   *       TamgaCheckoutException.UnknownSigningKeyException}: the application's compiled-in key
-   *       set is out of date, so ship a release carrying the new public key. (Only a backend the
-   *       vendor controls may refetch the set instead; see {@code
-   *       TamgaClient#signingKeySet()}.);
-   *   <li>the file names a key the set DOES hold and the signature still fails -&gt; {@link
-   *       TamgaCheckoutException.SignatureVerificationException}: refuse the file.
-   * </ul>
+   * <p>When no key in the set verifies, the result is {@link
+   * TamgaCheckoutException.SignatureVerificationException} naming the set's own key ids, whatever
+   * the file claims: a file whose signature fails is never decoded, decrypted or parsed, not even
+   * to read its {@code kid}. A genuine file signed by a key the set lacks (after a rotation the
+   * application has not caught up with) fails the same way, so ship the new public key in a
+   * release before rotating.
    *
    * <p><b>An application installed on a customer's machine or site builds the set from public keys
    * compiled into its build, via {@link SigningKeySet#ofPublicKeys}, and from nothing else.</b> It
@@ -167,9 +161,7 @@ public final class LicenseFile {
    * {@code TamgaClient.signingKeySet()} is for vendor backends.
    *
    * <p>Ordering is unchanged from the single-key path: every key in the set is checked against the
-   * signature BEFORE anything inside {@code enc} is decoded, and the {@code kid} claim is read
-   * only once they have all failed, purely to choose which error to report. See {@link
-   * SigningKeySelection}.
+   * signature BEFORE anything inside {@code enc} is decoded. See {@link SigningKeySelection}.
    */
   public VerifiedLicenseFile verifyAndDecrypt(SigningKeySet signingKeys, String licenseKey) {
     return verifyWithClaims(signingKeys, licenseKey, LicenseVerifyOptions.defaults());
@@ -205,6 +197,7 @@ public final class LicenseFile {
   /** As {@link #verifyWithClaims(byte[], String, long)}, with the full set of requirements. */
   public License.LicenseWithClaims verifyWithClaims(
       byte[] publicKey, String licenseKey, LicenseVerifyOptions options) {
+    requireLicenseKey(licenseKey);
     if (!verify(publicKey)) {
       throw new TamgaCheckoutException.SignatureVerificationException();
     }
@@ -233,6 +226,7 @@ public final class LicenseFile {
    */
   public VerifiedLicenseFile verifyWithClaims(SigningKeySet signingKeys, String licenseKey,
       LicenseVerifyOptions options) {
+    requireLicenseKey(licenseKey);
     requireSupportedAlg();
 
     byte[] signature = Base64Codec.decodeOrNull(certificate.sig);
@@ -241,11 +235,20 @@ public final class LicenseFile {
 
     SigningKeySet.Entry entry = SigningKeySelection.resolve(signingKeys,
         publicKey -> signature != null
-            && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.LICENSE_FILE),
-        () -> unverifiedKeyId(licenseKey));
+            && MlDsa87.verify(publicKey, message, signature, MlDsa87.Context.LICENSE_FILE));
 
     License.LicenseWithClaims result = decodeVerified(licenseKey, options);
     return new VerifiedLicenseFile(result.license(), result.claims(), entry.key(), result.raw());
+  }
+
+  /**
+   * The license key is the credential a plain file is bound to and the key material an encrypted
+   * one is sealed with, so a verification without it would skip the binding. Refused up front.
+   */
+  private static void requireLicenseKey(String licenseKey) {
+    if (licenseKey == null) {
+      throw new TamgaCheckoutException.LicenseKeyRequiredException();
+    }
   }
 
   /** Exact match against the two documented literal values; see {@link OfflineFileAlg}. */
@@ -269,10 +272,6 @@ public final class LicenseFile {
 
     byte[] jsonBytes;
     if (encrypted) {
-      if (licenseKey == null) {
-        throw new TamgaCheckoutException(
-            "The license key is required to decrypt an encrypted license file.");
-      }
       byte[] key = Hkdf.deriveLicenseFileKey(licenseKey);
       jsonBytes = EncryptedPayloadDecryptor.decrypt(payloadBytes, key, "Encrypted license file");
     } else {
@@ -292,7 +291,7 @@ public final class LicenseFile {
 
     // A plain file is readable by anyone, so the signature alone does not say it was issued to the
     // key the caller holds. The comparison is constant time: the file's key is the credential.
-    if (!encrypted && licenseKey != null && license.key() != null
+    if (!encrypted && license.key() != null
         && !MessageDigest.isEqual(license.key().getBytes(StandardCharsets.UTF_8),
             licenseKey.getBytes(StandardCharsets.UTF_8))) {
       throw new TamgaCheckoutException.LicenseKeyMismatchException();
@@ -366,37 +365,6 @@ public final class LicenseFile {
     }
     if (!missing.isEmpty()) {
       throw new TamgaCheckoutException.EntitlementsMissingException(missing);
-    }
-  }
-
-  /**
-   * Reads the {@code kid} claim out of bytes NOTHING has vouched for, or {@code null} if it cannot
-   * be read at all.
-   *
-   * <p>Only ever called once every trusted key has already failed to verify the signature, and its
-   * result is used for one thing: choosing between "your key set is stale" and "this file is
-   * forged". It selects nothing and trusts nothing. Any failure -- unparseable base64, a wrong
-   * license key, malformed JSON -- collapses to {@code null}, which reports the plain signature
-   * failure, because a file that will not say which key signed it has told us nothing to act on.
-   */
-  private String unverifiedKeyId(String licenseKey) {
-    try {
-      byte[] payloadBytes = Base64Codec.decodeOrNull(certificate.enc);
-      if (payloadBytes == null) {
-        return null;
-      }
-      byte[] jsonBytes = payloadBytes;
-      if (OfflineFileAlg.ENCRYPTED.equals(certificate.alg)) {
-        if (licenseKey == null) {
-          return null;
-        }
-        jsonBytes = EncryptedPayloadDecryptor.decrypt(payloadBytes,
-            Hkdf.deriveLicenseFileKey(licenseKey), "Encrypted license file");
-      }
-      JsonNode kid = TamgaJsonMapper.instance().readTree(jsonBytes).path("meta").get("kid");
-      return kid == null || kid.isNull() ? null : kid.asText();
-    } catch (IOException | RuntimeException e) {
-      return null;
     }
   }
 }

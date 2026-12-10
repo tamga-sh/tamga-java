@@ -21,7 +21,7 @@ final class VerifiedPayloadNodes {
 
   /** Parses {@code json} and requires an object at the root. */
   static JsonNode root(byte[] json, String what) throws IOException {
-    JsonNode root = TamgaJsonMapper.instance().readTree(json);
+    JsonNode root = TamgaJsonMapper.strictReader().readTree(json);
     if (root == null || !root.isObject()) {
       throw new IOException(what + " resource payload is empty.");
     }
@@ -48,7 +48,26 @@ final class VerifiedPayloadNodes {
           what + " file payload is missing the signed 'meta' claims (this looks like a pre-v2"
               + " file).");
     }
+    requireUnixSecondsIfPresent(meta, "iat", what);
+    requireUnixSecondsIfPresent(meta, "exp", what);
     return TamgaJsonMapper.instance().treeToValue(meta, LicenseFileClaims.class);
+  }
+
+  /**
+   * A signed time claim is a JSON integer in {@code [0, Long.MAX_VALUE]}. Jackson would otherwise
+   * coerce {@code 1.5}, {@code "123"} or {@code -1} into a {@code long} and the file would be
+   * judged on a value the server never wrote.
+   */
+  private static void requireUnixSecondsIfPresent(JsonNode meta, String claim, String what)
+      throws IOException {
+    JsonNode node = meta.get(claim);
+    if (node == null || node.isNull()) {
+      return;
+    }
+    if (!node.isIntegralNumber() || !node.canConvertToLong() || node.asLong() < 0) {
+      throw new IOException(what + " file payload has a signed '" + claim
+          + "' claim that is not a non-negative integer.");
+    }
   }
 
   static void requireText(JsonNode attrs, String field, String what) throws IOException {

@@ -247,9 +247,10 @@ class MachineFileFixtureTest {
 
     LicenseFile relabelled = LicenseFile.parse(MachineFixtures.relabelledAsLicenseFile(fixture));
     assertThat(relabelled.verify(fixture.publicKey())).isFalse();
+    String licenseKey = fixture.licenseKey() == null ? "TAMGA-ANY-KEY" : fixture.licenseKey();
     assertThatThrownBy(() -> relabelled.verifyAndDecrypt(
-        SigningKeySet.ofPublicKeys(fixture.publicKeyBase64()), fixture.licenseKey()))
-        .isInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
+        SigningKeySet.ofPublicKeys(fixture.publicKeyBase64()), licenseKey))
+        .isExactlyInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 
   /** The key set path verifies the same server files and reports the signing key. */

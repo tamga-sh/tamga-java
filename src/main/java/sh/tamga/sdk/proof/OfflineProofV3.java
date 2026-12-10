@@ -162,16 +162,26 @@ public final class OfflineProofV3 {
    * @param keys the trusted keys; compile the account's public key into your build
    * @param expected what the proof must be about
    * @param maxAge the oldest acceptable proof; {@link #UNLIMITED} to accept any age. Required, so
-   *     that never expiring is a decision rather than an omission.
-   * @param nowUnixSeconds the trusted current time
+   *     that never expiring is a decision rather than an omission. A negative duration is refused.
+   * @param nowUnixSeconds the trusted current time; a negative value is refused
    * @throws TamgaCheckoutException.OfflineFileFormatException if the proof is malformed
-   * @throws TamgaCheckoutException.SignatureVerificationException if no key verifies it
+   * @throws TamgaCheckoutException.SignatureVerificationException if no key verifies it; the
+   *     message names the set's own key ids and nothing from the proof
+   * @throws IllegalArgumentException if {@code maxAge} or {@code nowUnixSeconds} is negative
    */
   public static Verified verify(String proof, SigningKeySet keys, Expected expected,
       Duration maxAge, long nowUnixSeconds) {
     Objects.requireNonNull(keys, "keys");
     Objects.requireNonNull(expected, "expected");
     Objects.requireNonNull(maxAge, "maxAge (use OfflineProofV3.UNLIMITED to accept any age)");
+    // Fail closed: a negative age or clock would make "now - iat > maxAge" pass for any proof.
+    if (maxAge.isNegative()) {
+      throw new IllegalArgumentException("maxAge must not be negative; got " + maxAge + ".");
+    }
+    if (nowUnixSeconds < 0) {
+      throw new IllegalArgumentException(
+          "nowUnixSeconds must not be negative; got " + nowUnixSeconds + ".");
+    }
     if (proof == null) {
       throw new TamgaCheckoutException.OfflineFileFormatException("The offline proof is null.");
     }
@@ -186,7 +196,7 @@ public final class OfflineProofV3 {
     if (signature.length != EXPECTED_SIGNATURE_LENGTH
         || !keys.verifiesWithAnyKey(parts[1].getBytes(StandardCharsets.US_ASCII), signature,
             MlDsa87.Context.OFFLINE_PROOF)) {
-      throw new TamgaCheckoutException.SignatureVerificationException();
+      throw new TamgaCheckoutException.SignatureVerificationException(keys.keyIds());
     }
 
     JsonNode payload = parsePayload(parts[1]);
@@ -213,7 +223,8 @@ public final class OfflineProofV3 {
       throw new TamgaCheckoutException.LicenseSuspendedException();
     }
     JsonNode iatNode = payload.get("iat");
-    if (iatNode == null || !iatNode.canConvertToLong()) {
+    if (iatNode == null || !iatNode.isIntegralNumber() || !iatNode.canConvertToLong()
+        || iatNode.asLong() < 0) {
       throw new TamgaCheckoutException.OfflineFileFormatException(
           "The offline proof carries no issue time.");
     }
@@ -247,7 +258,7 @@ public final class OfflineProofV3 {
 
   private static JsonNode parsePayload(String segment) {
     try {
-      JsonNode node = TamgaJsonMapper.instance().readTree(decodeBase64Url(segment));
+      JsonNode node = TamgaJsonMapper.strictReader().readTree(decodeBase64Url(segment));
       if (node == null || !node.isObject()) {
         throw new TamgaCheckoutException.OfflineFileFormatException(
             "The offline proof payload is not a JSON object.");

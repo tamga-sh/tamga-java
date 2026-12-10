@@ -3,48 +3,70 @@ package sh.tamga.sdk.error;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** The three signing-key conditions, and what a caller can read off each. */
+/** The signing-key conditions, and what a caller can read off each. */
 class SigningKeyExceptionTest {
 
   @Test
-  void unknownKeyCarriesTheClaimedIdAndWhatTheSetHeld() {
-    TamgaCheckoutException.UnknownSigningKeyException error =
-        new TamgaCheckoutException.UnknownSigningKeyException("0f0f0f0f0f0f0f0f",
+  void signatureFailureThroughSetNamesTheSetsOwnKeyIds() {
+    TamgaCheckoutException.SignatureVerificationException error =
+        new TamgaCheckoutException.SignatureVerificationException(
             Arrays.asList("1111111111111111", "2222222222222222"));
 
-    assertThat(error.keyId()).isEqualTo("0f0f0f0f0f0f0f0f");
-    assertThat(error.availableKeyIds())
-        .containsExactly("1111111111111111", "2222222222222222");
-    assertThat(error.getMessage()).contains("0f0f0f0f0f0f0f0f")
-        .contains("1111111111111111, 2222222222222222")
+    assertThat(error.trustedKeyIds()).containsExactly("1111111111111111", "2222222222222222");
+    assertThat(error.getMessage())
+        .startsWith("Signature verification failed under every trusted key")
+        .contains("(key ids: 1111111111111111, 2222222222222222)")
         .contains("key rotation");
   }
 
   @Test
-  void unknownKeyDegradesGracefullyWhenNothingWasHeld() {
-    TamgaCheckoutException.UnknownSigningKeyException nulls =
-        new TamgaCheckoutException.UnknownSigningKeyException("0f0f0f0f0f0f0f0f", null);
-    TamgaCheckoutException.UnknownSigningKeyException empty =
-        new TamgaCheckoutException.UnknownSigningKeyException("0f0f0f0f0f0f0f0f",
+  void signatureFailureDegradesGracefullyWhenNothingWasHeld() {
+    TamgaCheckoutException.SignatureVerificationException nulls =
+        new TamgaCheckoutException.SignatureVerificationException(null);
+    TamgaCheckoutException.SignatureVerificationException empty =
+        new TamgaCheckoutException.SignatureVerificationException(
             Collections.<String>emptyList());
 
-    assertThat(nulls.availableKeyIds()).isEmpty();
-    assertThat(nulls.getMessage()).contains("holding: none");
-    assertThat(empty.getMessage()).contains("holding: none");
+    assertThat(nulls.trustedKeyIds()).isEmpty();
+    assertThat(nulls.getMessage()).contains("(key ids: none)");
+    assertThat(empty.getMessage()).contains("(key ids: none)");
   }
 
   @Test
-  void theAvailableListCannotBeMutatedThroughTheException() {
-    TamgaCheckoutException.UnknownSigningKeyException error =
-        new TamgaCheckoutException.UnknownSigningKeyException("0f0f0f0f0f0f0f0f",
-            Collections.singletonList("1111111111111111"));
+  void singleKeySignatureFailureHasNoKeyIds() {
+    TamgaCheckoutException.SignatureVerificationException error =
+        new TamgaCheckoutException.SignatureVerificationException();
 
-    assertThatThrownBy(() -> error.availableKeyIds().add("x"))
+    assertThat(error.trustedKeyIds()).isEmpty();
+    assertThat(error.getMessage())
+        .isEqualTo("Signature verification failed -- the file may be forged or corrupted.");
+  }
+
+  @Test
+  void theTrustedListCannotBeMutatedThroughTheException() {
+    List<String> source = new ArrayList<>(
+        Collections.singletonList("1111111111111111"));
+    TamgaCheckoutException.SignatureVerificationException error =
+        new TamgaCheckoutException.SignatureVerificationException(source);
+    source.add("2222222222222222");
+
+    assertThat(error.trustedKeyIds()).containsExactly("1111111111111111");
+    assertThatThrownBy(() -> error.trustedKeyIds().add("x"))
         .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  void theRequiredInputErrorsCarryTheirCodes() {
+    assertThat(new TamgaCheckoutException.LicenseKeyRequiredException().errorCode())
+        .isEqualTo("LICENSE_KEY_REQUIRED");
+    assertThat(new TamgaCheckoutException.FingerprintRequiredException().errorCode())
+        .isEqualTo("FINGERPRINT_REQUIRED");
   }
 
   @Test
@@ -63,8 +85,8 @@ class SigningKeyExceptionTest {
     assertThat(emptySet.getMessage()).contains("it is empty");
     assertThat(nullSet.presentKeyIds()).isEmpty();
     assertThat(nullSet.getMessage()).contains("it is empty");
-    // Not an unknown-key failure: no file could have verified, so the file's own claim is
-    // irrelevant to it.
-    assertThat(nullSet).isNotInstanceOf(TamgaCheckoutException.UnknownSigningKeyException.class);
+    // Not a signature failure: no file could have verified against an empty set.
+    assertThat(nullSet)
+        .isNotInstanceOf(TamgaCheckoutException.SignatureVerificationException.class);
   }
 }

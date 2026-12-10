@@ -10,6 +10,7 @@ import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
@@ -84,36 +85,38 @@ class SigningKeySetTest {
   }
 
   @Test
-  void fetchedKeySetTakesTheKeyIdFromTheResourceIdNotFromLocalHash() throws IOException {
-    // The server's `id` IS the kid: indexing by a locally computed value instead would silently
-    // disagree with the server the moment the two ever differ.
+  void fetchedKeySetComputesEachKeyIdFromTheKeyItself() throws IOException {
     SigningKeySet set = SigningKeySet.of(
-        Collections.singletonList(resource("deadbeefdeadbeef", "ml_dsa_87", KEY, "retired")));
+        Collections.singletonList(resource(KEY_ID, "ml_dsa_87", KEY, "retired")));
 
-    assertThat(set.keyIds()).containsExactly("deadbeefdeadbeef");
-    assertThat(set.contains("deadbeefdeadbeef")).isTrue();
+    assertThat(set.keyIds()).containsExactly(KEY_ID);
+    assertThat(set.contains(KEY_ID)).isTrue();
+    assertThat(set.find(KEY_ID).publicKey()).isEqualTo(Base64.getDecoder().decode(KEY));
   }
 
   @Test
-  void servedKeyIdThatDisagreesWithTheLocalComputationIsReportedNotHidden() throws IOException {
-    // The local computation is a cross-check, and a mismatch is a server-side fault no client can
-    // fix -- so it is surfaced as its own condition rather than absorbed by a fallback lookup.
-    SigningKeySet set = SigningKeySet.of(
-        Collections.singletonList(resource("deadbeefdeadbeef", "ml_dsa_87", KEY, "active")));
+  void servedKeyIdThatDisagreesWithTheKeyIsSkippedAndReported() throws IOException {
+    // A mismatch is a server-side fault no client can fix, and no client can tell which id the
+    // account meant. The row is skipped -- neither id finds it -- and reported twice over.
+    SigningKeySet set = SigningKeySet.of(Arrays.asList(
+        resource("deadbeefdeadbeef", "ml_dsa_87", KEY, "active"),
+        resource(OTHER_KEY_ID, "ml_dsa_87", OTHER_KEY, "active")));
 
+    assertThat(set.size()).isEqualTo(1);
+    assertThat(set.keyIds()).containsExactly(OTHER_KEY_ID);
     assertThat(set.mismatchedKeyIds()).containsExactly("deadbeefdeadbeef");
-    assertThat(set.contains("deadbeefdeadbeef")).isTrue();
-    // The SERVED id only: the file's kid is drawn from the same column this id comes from.
+    assertThat(set.skippedKeyIds()).containsExactly("deadbeefdeadbeef");
+    assertThat(set.contains("deadbeefdeadbeef")).isFalse();
     assertThat(set.contains(KEY_ID)).isFalse();
   }
 
   @Test
-  void findReturnsTheKeyBehindMislabelledServedIds() throws IOException {
-    SigningKeySet set = SigningKeySet.of(
-        Collections.singletonList(resource("deadbeefdeadbeef", "ml_dsa_87", KEY, "active")));
+  void anUppercaseServedIdIsMismatchNotSpellingOfTheSameKey() throws IOException {
+    SigningKeySet set = SigningKeySet.of(Collections.singletonList(
+        resource(KEY_ID.toUpperCase(Locale.ROOT), "ml_dsa_87", KEY, "active")));
 
-    assertThat(set.entries()).hasSize(1);
-    assertThat(set.find("deadbeefdeadbeef").publicKey()).isEqualTo(Base64.getDecoder().decode(KEY));
+    assertThat(set.isEmpty()).isTrue();
+    assertThat(set.mismatchedKeyIds()).containsExactly(KEY_ID.toUpperCase(Locale.ROOT));
   }
 
   @Test
@@ -134,10 +137,10 @@ class SigningKeySetTest {
         resource("1111111111111111", "ml_dsa_87", "!!!not base64!!!", "active"),
         resource("5555555555555555", "ed25519", KEY, "active"),
         resource("7777777777777777", "ecdsa_p384", KEY, "active"),
-        resource("2222222222222222", "ml_dsa_87", KEY, "retired")));
+        resource(KEY_ID, "ml_dsa_87", KEY, "retired")));
 
     assertThat(set.size()).isEqualTo(1);
-    assertThat(set.contains("2222222222222222")).isTrue();
+    assertThat(set.contains(KEY_ID)).isTrue();
     assertThat(set.contains("0000000000000000")).isFalse();
     assertThat(set.contains("1111111111111111")).isFalse();
     assertThat(set.contains("5555555555555555")).isFalse();
@@ -165,7 +168,7 @@ class SigningKeySetTest {
   void keyIdMatchingIsExactAndCaseSensitive() {
     SigningKeySet set = SigningKeySet.ofPublicKeys(KEY);
 
-    assertThat(set.contains(KEY_ID.toUpperCase(java.util.Locale.ROOT))).isFalse();
+    assertThat(set.contains(KEY_ID.toUpperCase(Locale.ROOT))).isFalse();
     assertThat(set.contains(KEY_ID.substring(1))).isFalse();
     assertThat(set.contains("")).isFalse();
     assertThat(set.contains(null)).isFalse();
