@@ -30,7 +30,8 @@ public final class TestSigningKey {
   /** Length in bytes of the FIPS 204 seed ({@code xi}) a key can be derived from. */
   public static final int SEED_LENGTH = 32;
 
-  // The fixed id-ml-dsa-87 SubjectPublicKeyInfo prefix; MlDsa87.isValidPublicKey pins the result.
+  // The fixed id-ml-dsa-87 SubjectPublicKeyInfo prefix; the tests pin the result with
+  // MlDsa87.isValidPublicKey.
   private static final byte[] SPKI_PREFIX = hex("30820a32300b060960864801650304031303820a2100");
 
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -44,9 +45,6 @@ public final class TestSigningKey {
     byte[] spki = new byte[SPKI_PREFIX.length + raw.length];
     System.arraycopy(SPKI_PREFIX, 0, spki, 0, SPKI_PREFIX.length);
     System.arraycopy(raw, 0, spki, SPKI_PREFIX.length, raw.length);
-    if (!MlDsa87.isValidPublicKey(spki)) {
-      throw new IllegalStateException("The generated public key is not an ML-DSA-87 SPKI.");
-    }
     this.publicKeySpki = spki;
   }
 
