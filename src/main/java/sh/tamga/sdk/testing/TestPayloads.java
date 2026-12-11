@@ -187,7 +187,7 @@ public final class TestPayloads {
       return key;
     }
 
-    /** The payload as compact UTF-8 JSON, naming a placeholder key id unless {@link #kid} is set. */
+    /** The payload as compact UTF-8 JSON, with a placeholder {@code kid} unless one was set. */
     public byte[] toJson() {
       return toJson(PLACEHOLDER_KID);
     }
@@ -291,7 +291,7 @@ public final class TestPayloads {
       return fingerprint;
     }
 
-    /** The payload as compact UTF-8 JSON, naming a placeholder key id unless {@link #kid} is set. */
+    /** The payload as compact UTF-8 JSON, with a placeholder {@code kid} unless one was set. */
     public byte[] toJson() {
       return toJson(PLACEHOLDER_KID);
     }
