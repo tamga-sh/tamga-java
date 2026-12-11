@@ -25,14 +25,14 @@ Temurin 17. The one runtime dependency besides OkHttp and Jackson is BouncyCastl
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("sh.tamga:tamga-sdk:1.9.0")
+    implementation("sh.tamga:tamga-sdk:1.9.1")
 }
 ```
 
 ```groovy
 // build.gradle
 dependencies {
-    implementation "sh.tamga:tamga-sdk:1.9.0"
+    implementation "sh.tamga:tamga-sdk:1.9.1"
 }
 ```
 
@@ -41,7 +41,7 @@ dependencies {
 <dependency>
   <groupId>sh.tamga</groupId>
   <artifactId>tamga-sdk</artifactId>
-  <version>1.9.0</version>
+  <version>1.9.1</version>
 </dependency>
 ```
 <!-- x-release-please-end -->

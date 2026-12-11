@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.1](https://github.com/tamga-sh/tamga-java/compare/v1.9.0...v1.9.1) (2026-12-11)
+
+
+### Features
+
+* **testing:** add a test-only ML-DSA-87 signer and signed-artefact builders ([#84](https://github.com/tamga-sh/tamga-java/issues/84)) ([055e299](https://github.com/tamga-sh/tamga-java/commit/055e2999dd89495d30306b45640da7139a2c9ba4))
+
 ## [1.9.0](https://github.com/tamga-sh/tamga-java/compare/v1.8.0...v1.9.0) (2026-12-10)
 
 
