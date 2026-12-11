@@ -1077,6 +1077,74 @@ explicit choice.
 The dataset you require is compared with the one the signed payload carries; a proof is verified
 over its own bytes, never over a re-serialised payload.
 
+## Testing your integration
+
+Every Tamga signature is made under a FIPS 204 context string, so a throwaway key and a generic
+signing tool can no longer produce a file the SDK accepts. The package `sh.tamga.sdk.testing`
+(same artifact, no extra dependency) generates a throwaway ML-DSA-87 key and builds the signed
+artefacts in the server's exact format, so your own tests can drive the SDK's public verifiers
+without a server:
+
+| You want | Use |
+|---|---|
+| A key (random, or from a 32-byte seed for fixtures) | `TestSigningKey.generate()` / `fromSeed(seed)`; `publicKeyBase64()`, `keyId()` |
+| A `.lic` file, plain or encrypted | `TestFiles.plainLicenseFile(...)` / `encryptedLicenseFile(...)` |
+| A `.machine` file, plain or encrypted | `TestFiles.plainMachineFile(...)` / `encryptedMachineFile(...)` |
+| The payload inside, every field overridable | `TestPayloads.license()` / `TestPayloads.machine()`, or your own JSON bytes |
+| A `v3.` offline proof | `TestProofs.proofV3(key, new TestProofs.Claims()...)` |
+| A signed validation response | `TestResponses.signedEnvelope(...)`, `TestResponses.validBody(...)` |
+| A key set, with a retired key | `TestKeySets.active(...)` / `TestKeySets.withRetired(current, retired...)` |
+
+```java
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Instant;
+import java.util.Collections;
+import org.junit.jupiter.api.Test;
+import sh.tamga.sdk.checkout.LicenseFile;
+import sh.tamga.sdk.checkout.LicenseVerifyOptions;
+import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.checkout.VerifiedLicenseFile;
+import sh.tamga.sdk.testing.TestFiles;
+import sh.tamga.sdk.testing.TestPayloads;
+import sh.tamga.sdk.testing.TestSigningKey;
+
+class LicenseGateTest {
+
+  @Test
+  void acceptsAnEncryptedLicenseWithTheRightEntitlement() {
+    TestSigningKey key = TestSigningKey.generate();
+    String pem = TestFiles.encryptedLicenseFile(key, TestPayloads.license()
+        .key("MY-TEST-KEY")
+        .entitlements("PRO")
+        .expiry(Instant.parse("2099-01-01T00:00:00Z")));
+
+    // The application under test is configured with the *test* public key:
+    SigningKeySet trusted = SigningKeySet.ofPublicKeys(key.publicKeyBase64());
+    // (or TestKeySets.withRetired(current, previous) to test a rotation)
+
+    VerifiedLicenseFile verified = LicenseFile.parse(pem).verifyWithClaims(
+        trusted, "MY-TEST-KEY",
+        LicenseVerifyOptions.builder()
+            .requiredEntitlements(Collections.singletonList("PRO")).build());
+
+    assertThat(verified.license().entitlements()).contains("PRO");
+  }
+}
+```
+
+The builders sign what you tell them to and nothing else is checked: a payload that is expired,
+suspended or for another product is built as asked and left for the verifier to refuse, which is
+what makes them useful for negative tests. The raw-JSON overloads sign bytes without reading
+them, for a file that must be malformed on purpose, and `signWithRawContext` signs under an
+arbitrary context to prove that a signature made for another format is refused.
+
+> **Test-only.** Never call `sh.tamga.sdk.testing` from a shipped build, never embed a test public
+> key in an application you ship (whoever holds a test key's seed can mint licences that your
+> build would accept), and never sign real data with a test key. The verification path of the SDK
+> does not depend on this package. A fixed seed committed to a repository makes that key public,
+> which is fine for a test and is why a test key must never guard anything real.
+
 ## Security notes
 
 Every claim below points at the code that implements it.
