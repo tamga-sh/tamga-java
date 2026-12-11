@@ -42,8 +42,20 @@ Every cryptographic operation is implemented natively in Java, in `sh.tamga.sdk.
 **Everything else is hand-rolled, idiomatic Java, unchanged from before this pivot.** HTTP
 transport is built directly on OkHttp — never used for crypto. If you find yourself
 importing `org.bouncycastle` from outside `sh.tamga.sdk.crypto` (tests excepted, for signing
-fixtures), or importing `sh.tamga.sdk.crypto` from outside `crypto/`, `checkout/`, or `proof/`,
-stop — those are the only packages allowed to touch either.
+fixtures; and `sh.tamga.sdk.testing`, below), or importing `sh.tamga.sdk.crypto` from outside
+`crypto/`, `checkout/`, `proof/` or `testing/`, stop — those are the only packages allowed to touch
+either.
+
+`sh.tamga.sdk.testing` is the one signing surface in the main artifact, and it is **test-only**: a
+throwaway ML-DSA-87 key (`TestSigningKey`) plus builders for licence/machine files, `v3.` proofs,
+signed validation responses and key sets (`TestFiles`, `TestPayloads`, `TestProofs`,
+`TestResponses`, `TestKeySets`), so an integrator's own tests can feed the public verifiers. It is
+the reason that package is allowed the two imports above. Rules for it: nothing in production
+code may import it, the verify path must not depend on it, it must never expose or import a
+private key (only `generate()` / `fromSeed(32 bytes)`), and its builders sign exactly the
+server's wire format — change one and `src/test/java/sh/tamga/sdk/testing` must still round-trip
+through the public verifiers, with the server-produced vectors (not these builders) remaining the
+evidence for the format.
 
 ### ML-DSA-87 wire contract
 
