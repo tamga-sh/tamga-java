@@ -371,7 +371,7 @@ class OfflineActivatorFlowTest {
     Fixture fx = new Fixture();
     for (int cycle = 0; cycle < OfflineActivator.MAX_OUTSTANDING_RECEIPTS; cycle++) {
       fx.clock.incrementAndGet();
-      fx.install();
+      fx.installOnMachine(Fixture.machine(cycle));
       fx.activator.createDeactivationReceipt();
     }
     fx.clock.incrementAndGet();

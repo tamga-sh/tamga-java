@@ -76,7 +76,7 @@ class OfflineActivatorNestedLockTest {
       fx.install();
       fx.activator.createDeactivationReceipt();
       fx.clock.addAndGet(EIGHT_DAYS);
-      fx.install();
+      fx.installOnMachine(Fixture.machine(1));
     }
   }
 
