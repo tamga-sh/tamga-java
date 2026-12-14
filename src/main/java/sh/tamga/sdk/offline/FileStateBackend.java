@@ -1,9 +1,11 @@
 package sh.tamga.sdk.offline;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryStream;
@@ -11,6 +13,7 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -21,10 +24,12 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -81,14 +86,35 @@ public final class FileStateBackend implements StateBackend {
   /** One in-JVM lock per state file: a {@link FileLock} is per JVM and refuses a second taker. */
   private static final ConcurrentMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
+  /** The longest a writer waits for the state lock before failing with a backend error. */
+  static final long LOCK_WAIT_MILLIS = 10_000L;
+  static final long LOCK_POLL_MILLIS = 25L;
+
+  /** One non-blocking attempt at the lock: the lock, or {@code null} while another holds it. */
+  interface LockAttempt {
+    FileLock tryOnce(FileChannel channel) throws IOException;
+  }
+
   private final Path directory;
   private final Path path;
   private final Path lockPath;
+  private final long lockWaitNanos;
+  private final long lockPollMillis;
+  private final LockAttempt lockAttempt;
 
-  private FileStateBackend(Path directory) {
+  private FileStateBackend(Path directory, long lockWaitMillis, long lockPollMillis,
+      LockAttempt lockAttempt) {
     this.directory = directory.toAbsolutePath();
     this.path = this.directory.resolve(FILE_NAME);
     this.lockPath = this.directory.resolve(LOCK_NAME);
+    this.lockWaitNanos = TimeUnit.MILLISECONDS.toNanos(lockWaitMillis);
+    this.lockPollMillis = lockPollMillis;
+    this.lockAttempt = lockAttempt;
+  }
+
+  static FileStateBackend withLockSettings(Path directory, long lockWaitMillis,
+      long lockPollMillis, LockAttempt lockAttempt) {
+    return new FileStateBackend(directory, lockWaitMillis, lockPollMillis, lockAttempt);
   }
 
   /**
@@ -96,7 +122,8 @@ public final class FileStateBackend implements StateBackend {
    * made absolute now, so a later change of the working directory cannot move the state.
    */
   public static FileStateBackend inDirectory(Path directory) {
-    return new FileStateBackend(directory);
+    return new FileStateBackend(directory, LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS,
+        FileChannel::tryLock);
   }
 
   /**
@@ -250,26 +277,97 @@ public final class FileStateBackend implements StateBackend {
   }
 
   /**
-   * Holds an in-process lock and an exclusive lock on a sibling lock file for the whole of {@code
-   * action}, so two writers, in this process or in others, serialise their read-modify-write. The
-   * lock file is created owner-only next to the state and is never deleted. Re-entrant.
+   * Holds an in-process lock and an exclusive OS lock on a sibling lock file for the whole of
+   * {@code action}, so two writers, in this process or in others, serialise their
+   * read-modify-write. The lock lives on an open handle, so it dies with the process and nothing
+   * is ever stale; the lock file is created owner-only, never followed through a link and never
+   * deleted. Waiting is bounded by one monotonic deadline: past it, and wherever the filesystem
+   * cannot lock at all, the call fails with an {@link IOException} instead of running unlocked.
+   * Re-entrant.
    */
   @Override
   public <T> T exclusive(Critical<T> action) throws IOException {
+    final long deadline = System.nanoTime() + lockWaitNanos;
     ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockPath, key -> new ReentrantLock());
-    jvmLock.lock();
+    if (!acquireJvmLock(jvmLock, deadline)) {
+      throw lockTimeout();
+    }
     try {
       if (jvmLock.getHoldCount() > 1) {
         return action.run();
       }
       Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
+      requireRegularOrAbsent(lockPath);
       try (FileChannel channel = FileChannel.open(lockPath,
-          EnumSet.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), FILE_ATTRIBUTES);
-          FileLock fileLock = channel.lock()) {
+          new HashSet<OpenOption>(Arrays.asList(StandardOpenOption.CREATE,
+              StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)), FILE_ATTRIBUTES);
+          FileLock fileLock = lockUntil(channel, deadline)) {
         return action.run();
       }
     } finally {
       jvmLock.unlock();
+    }
+  }
+
+  private boolean acquireJvmLock(ReentrantLock jvmLock, long deadline) throws IOException {
+    try {
+      long remaining = deadline - System.nanoTime();
+      return jvmLock.tryLock(Math.max(0L, remaining), TimeUnit.NANOSECONDS);
+    } catch (InterruptedException e) {
+      throw interrupted(e);
+    }
+  }
+
+  private FileLock lockUntil(FileChannel channel, long deadline) throws IOException {
+    while (true) {
+      FileLock lock;
+      try {
+        lock = lockAttempt.tryOnce(channel);
+      } catch (OverlappingFileLockException e) {
+        // Another channel of this JVM holds it: just as busy as a lock held by another process.
+        lock = null;
+      } catch (IOException e) {
+        throw new IOException("This filesystem cannot lock " + lockPath
+            + "; refusing to touch the offline state unlocked.", e);
+      }
+      if (lock != null) {
+        return lock;
+      }
+      if (deadline - System.nanoTime() <= 0) {
+        throw lockTimeout();
+      }
+      try {
+        Thread.sleep(lockPollMillis);
+      } catch (InterruptedException e) {
+        throw interrupted(e);
+      }
+    }
+  }
+
+  private IOException lockTimeout() {
+    return new IOException("Timed out waiting for the offline state lock " + lockPath
+        + "; another process or thread holds it.");
+  }
+
+  private InterruptedIOException interrupted(InterruptedException cause) {
+    Thread.currentThread().interrupt();
+    InterruptedIOException failure = new InterruptedIOException(
+        "Interrupted while waiting for the offline state lock " + lockPath);
+    failure.initCause(cause);
+    return failure;
+  }
+
+  /** The lock file must be a regular file; a link or a directory there is never followed. */
+  private static void requireRegularOrAbsent(Path lock) throws IOException {
+    BasicFileAttributes attributes;
+    try {
+      attributes = Files.readAttributes(lock, BasicFileAttributes.class,
+          LinkOption.NOFOLLOW_LINKS);
+    } catch (NoSuchFileException e) {
+      return;
+    }
+    if (!attributes.isRegularFile()) {
+      throw new IOException("The offline state lock path is not a regular file: " + lock);
     }
   }
 
