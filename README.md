@@ -208,6 +208,16 @@ try {
 }
 ```
 
+**Deactivating a machine with a licence key can be refused.** `client.deleteMachine(id)` made with a
+licence-key credential hands a seat back, and a policy with `max_transfers_per_year` set refuses the
+handback that would exceed it: `422 TRANSFER_LIMIT_EXCEEDED` (`0` refuses every licence-key
+deactivation; vendor credentials are never counted). It arrives as a `TamgaApiException` whose
+`code()` is `"TRANSFER_LIMIT_EXCEEDED"`; nothing in the client catches or retries it, so match on the
+code and tell the user the seat stays in use. The cleanup delete in the activation rollback above
+reports the same failure through `rollbackFailure()` instead of hiding it; the server does not
+count the deletion of a machine that was never used and is under 15 minutes old as a transfer, so
+that rollback does not spend one.
+
 Re-activating on a later launch, with the ping interval sized from the policy rather than the
 600-second fallback:
 
@@ -1149,12 +1159,31 @@ activator.clearDeactivationReceipt(receipt.jti());
 
 `pendingReceipts()` shows the receipts again after a restart (a receipt older than 7 days is
 re-made, because the server refuses requests over 30 days old), and
-`activator.receiptOutstanding()` tells an interface to keep nagging.
+`activator.receiptOutstanding()` tells an interface to keep nagging. Importing an activation or
+renewal bundle for a machine drops that machine's outstanding receipts in the same write: once the
+device is licensed again, "this device disabled itself" is no longer true, so the receipt must not
+reach the page. Receipts for other machines stay.
+
+**Errors and recovery.** `OfflineException.code()` is the stable thing to match on; the wire names
+below are what the activation page or the server answers with.
+
+| Where it shows | Name | What to do |
+|---|---|---|
+| The page or server | `OFFLINE_REQUEST_EXPIRED` | The request is older than 30 days. Call `createRequest` again: a pending request that old is forgotten, so this makes a new one. |
+| The page or server, or `importBundle` throwing `LicenseFileExpiredException` for a bundle that has already expired | `OFFLINE_REPLAY_EXPIRED` | The bundle the page would replay has expired. Call `discardPending()`, then `createRequest` for a new request: without the discard the same pending request comes back and is answered the same way. |
+| `importBundle` throws `FILE_NOT_YET_VALID` (`TamgaCheckoutException.FileNotYetValidException`) | `FILE_NOT_YET_VALID` | The device clock is more than 60 seconds behind real time, so a freshly issued bundle looks like it comes from the future. Correct the clock and import the same bundle again; a replay returns the same bundle. |
+| A deactivation receipt the page answered with `404` (the seat is already gone) or another non-retryable `4xx` | none | It can never succeed. Clear it with `clearDeactivationReceipt(jti)`. Receipts that stay uncleared count toward the 16-receipt cap, and the 17th `createDeactivationReceipt` fails with `OFFLINE_RECEIPT_LIMIT`. |
+| `createRequest` throws `OFFLINE_REQUEST_TOO_LARGE` | `OFFLINE_REQUEST_TOO_LARGE` | The built request is longer than 1536 bytes. SDK-only: it is never sent. Shorten the machine description. |
+| `createRequest` throws `OFFLINE_CONFIG_INVALID` | `OFFLINE_CONFIG_INVALID` | A member of the request (a fingerprint, a machine field, the kind) is one the server would refuse. SDK-only: the server's own `OFFLINE_REQUEST_INVALID` is never reported for a local failure. |
+| `importBundle` throws `FINGERPRINT_MISMATCH`; the page answers `422 FINGERPRINT_MISMATCH` to a deactivation | `FINGERPRINT_MISMATCH` | The same meaning on both sides: the fingerprint is not the one the machine was activated with. |
 
 **What it protects and what it does not.** The state (the pending request, the installed bundle,
 a high-water mark of the highest trusted time seen, the last 16 handed-back bundle ids) is sealed
 with AES-256-GCM under a key derived from the licence key, account, product and fingerprint, kept
-by default in one owner-only file in the platform's per-user data directory. A clock set back by
+by default in one owner-only file, `offline-state-java-v1.bin`, in
+`<data>/tamga/<account>/<product>/` under the platform's per-user data directory (every SDK has its
+own file name, so two SDKs on one host never read each other's state; a path or backend you pass
+yourself is used as given). A clock set back by
 more than `rollbackToleranceSeconds` (default 300) raises `CLOCK_ROLLBACK`; importing a fresh
 bundle is the way out. The seal stops third parties and casual edits, **not the licence holder**:
 they hold the licence key and the fingerprint, so they can derive the key and forge the record

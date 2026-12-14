@@ -160,7 +160,7 @@ class OfflineActivatorTimeTest {
     fx.install();
     final DeactivationReceipt old = fx.activator.createDeactivationReceipt();
     fx.clock.addAndGet(6 * DAY);
-    fx.install();
+    fx.installOnMachine(Fixture.machine(1));
     final DeactivationReceipt young = fx.activator.createDeactivationReceipt();
     fx.clock.addAndGet(2 * DAY);
 

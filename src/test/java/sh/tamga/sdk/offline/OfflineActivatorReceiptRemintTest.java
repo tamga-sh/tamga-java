@@ -54,7 +54,7 @@ class OfflineActivatorReceiptRemintTest {
     // The next installation moves the high-water mark to the new time; the clock then slips back
     // inside the rollback tolerance.
     OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
-    fx.activator.importBundle(fx.bundleFor(request).build());
+    fx.activator.importBundle(fx.bundleFor(request).machineId(Fixture.machine(1)).build());
     fx.clock.addAndGet(-100);
 
     DeactivationReceipt shown = fx.activator.pendingReceipts().get(0);
@@ -69,7 +69,7 @@ class OfflineActivatorReceiptRemintTest {
     fx.activator.createDeactivationReceipt();
     fx.clock.addAndGet(EIGHT_DAYS);
     OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
-    fx.activator.importBundle(fx.bundleFor(request).build());
+    fx.activator.importBundle(fx.bundleFor(request).machineId(Fixture.machine(1)).build());
     fx.clock.addAndGet(-10_000);
 
     assertThat(fx.activator.pendingReceipts()).hasSize(1);

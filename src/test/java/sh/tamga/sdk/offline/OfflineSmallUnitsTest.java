@@ -21,7 +21,7 @@ class OfflineSmallUnitsTest {
     assertThatThrownBy(() -> RequestEncoder.encode(inputs, null))
         .isInstanceOf(OfflineException.class)
         .extracting(e -> ((OfflineException) e).code())
-        .isEqualTo(OfflineException.Code.INVALID_REQUEST);
+        .isEqualTo(OfflineException.Code.CONFIG_INVALID);
   }
 
   private static RequestEncoder.Inputs request(String license, String machine, String fingerprint,

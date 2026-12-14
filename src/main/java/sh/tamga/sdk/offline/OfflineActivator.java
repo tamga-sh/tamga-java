@@ -82,7 +82,8 @@ public final class OfflineActivator {
    *
    * @param kind {@code ACTIVATE} or {@code RENEW}
    * @param machine what to tell the page about this device; may be {@code null}
-   * @throws OfflineException {@code INVALID_REQUEST} for a request the server would refuse
+   * @throws OfflineException {@code CONFIG_INVALID} for a field the server would refuse,
+   *     {@code REQUEST_TOO_LARGE} for a request over 1536 bytes
    */
   public OfflineRequest createRequest(RequestKind kind, MachineInfo machine) {
     if (kind == null || kind == RequestKind.DEACTIVATE) {
@@ -391,6 +392,10 @@ public final class OfflineActivator {
     record.installed = new StateRecord.Installed(opened.canonical, info.jti(), info.issuedAt(),
         info.expiresAt(), info.licenseId(), info.machineId());
     record.pending = null;
+    // A receipt says "this device disabled itself"; a bundle for the same machine makes that
+    // false, so it must not stay submittable. Same record, same write: no helper that locks.
+    final String machineId = info.machineId();
+    record.receipts.removeIf(receipt -> receipt.machineId.equals(machineId));
     // May go down: a bundle's iat is the better evidence of the time.
     record.highWater = trusted;
     save(record);

@@ -143,7 +143,9 @@ class OfflineConfigTest {
         continue;
       }
       if (code == OfflineException.Code.BUNDLE_INVALID
-          || code == OfflineException.Code.CLOCK_ROLLBACK) {
+          || code == OfflineException.Code.CLOCK_ROLLBACK
+          || code == OfflineException.Code.CONFIG_INVALID
+          || code == OfflineException.Code.REQUEST_TOO_LARGE) {
         continue;
       }
       OfflineException e = OfflineException.of(code);
@@ -153,7 +155,17 @@ class OfflineConfigTest {
     }
     OfflineException rollback = OfflineException.clockRollback(10, 20);
     assertThat(rollback.errorCode()).isEqualTo("CLOCK_ROLLBACK");
-    assertThat(OfflineException.invalidRequest("x").errorCode()).isNull();
+    // The two local request-build names are SDK-only; the server's OFFLINE_REQUEST_INVALID is
+    // never reported for a local failure (A47).
+    OfflineException invalid = OfflineException.invalidRequest("x");
+    assertThat(invalid.code()).isEqualTo(OfflineException.Code.CONFIG_INVALID);
+    assertThat(invalid.errorCode()).isEqualTo("OFFLINE_CONFIG_INVALID");
+    OfflineException large = OfflineException.requestTooLarge(1536);
+    assertThat(large.code()).isEqualTo(OfflineException.Code.REQUEST_TOO_LARGE);
+    assertThat(large.errorCode()).isEqualTo("OFFLINE_REQUEST_TOO_LARGE");
+    for (OfflineException.Code code : OfflineException.Code.values()) {
+      assertThat(code.errorCode()).isNotEqualTo("OFFLINE_REQUEST_INVALID");
+    }
   }
 
   @Test

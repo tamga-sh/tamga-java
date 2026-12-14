@@ -60,6 +60,22 @@ final class Fixture {
     return bundle;
   }
 
+  /**
+   * Installs a bundle for another machine id. Importing a bundle voids the receipts of its own
+   * machine, so a test that keeps several receipts outstanding needs a machine of its own each.
+   */
+  String installOnMachine(String machineId) {
+    OfflineRequest request = activator.createRequest(RequestKind.ACTIVATE);
+    String bundle = bundleFor(request).machineId(machineId).build();
+    activator.importBundle(bundle);
+    return bundle;
+  }
+
+  /** A machine id that differs from the default one in {@code n}. */
+  static String machine(int n) {
+    return String.format("01936f3e-0000-7000-8000-%012x", 0xa000L + n);
+  }
+
   /** Completes the pending activation request through the public flow. */
   String installPending() {
     String bundle = bundleFor(activator.pendingRequest().get()).build();

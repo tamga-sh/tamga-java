@@ -41,8 +41,14 @@ public final class OfflineException extends TamgaCheckoutException {
     STATE_TAMPERED("STATE_TAMPERED"),
     /** Nothing is installed on this device. */
     STATE_MISSING("STATE_MISSING"),
-    /** The request would not be accepted by the server or does not fit the QR-code budget. */
-    INVALID_REQUEST(null),
+    /**
+     * A request this SDK was asked to build carries a member the server would refuse (a field of
+     * the machine description, a fingerprint, the wrong kind). Raised locally, before anything is
+     * sent, so it is never the server's own {@code OFFLINE_REQUEST_INVALID}.
+     */
+    CONFIG_INVALID("OFFLINE_CONFIG_INVALID"),
+    /** The built request is longer than the 1536 bytes the activation page accepts. */
+    REQUEST_TOO_LARGE("OFFLINE_REQUEST_TOO_LARGE"),
     /** The state backend failed to read or write. */
     STATE_BACKEND(null),
     /** Something that cannot fail in practice did: the random source, the AEAD, key derivation. */
@@ -89,7 +95,13 @@ public final class OfflineException extends TamgaCheckoutException {
   }
 
   static OfflineException invalidRequest(String what) {
-    return new OfflineException(Code.INVALID_REQUEST, "Invalid offline request: " + what + ".");
+    return new OfflineException(Code.CONFIG_INVALID, "Invalid offline request: " + what
+        + " (OFFLINE_CONFIG_INVALID).");
+  }
+
+  static OfflineException requestTooLarge(int maxBytes) {
+    return new OfflineException(Code.REQUEST_TOO_LARGE, "The offline request is longer than "
+        + maxBytes + " bytes; shorten the machine description (OFFLINE_REQUEST_TOO_LARGE).");
   }
 
   static OfflineException of(Code code) {

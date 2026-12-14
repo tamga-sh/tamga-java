@@ -77,8 +77,7 @@ final class RequestEncoder {
     validate(inputs);
     String text = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(json(inputs));
     if (text.getBytes(StandardCharsets.US_ASCII).length > MAX_REQUEST_BYTES) {
-      throw OfflineException.invalidRequest("the request is longer than " + MAX_REQUEST_BYTES
-          + " bytes; shorten the machine description");
+      throw OfflineException.requestTooLarge(MAX_REQUEST_BYTES);
     }
     return wrap(inputs.kind, text, inputs.nonce, inputs.accountId, inputs.fingerprint,
         pageBaseUrl);

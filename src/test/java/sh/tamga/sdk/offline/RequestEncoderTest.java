@@ -91,7 +91,7 @@ class RequestEncoderTest {
       assertThatThrownBy(() -> RequestEncoder.encode(bad, null))
           .isInstanceOf(OfflineException.class)
           .extracting(e -> ((OfflineException) e).code())
-          .isEqualTo(OfflineException.Code.INVALID_REQUEST);
+          .isEqualTo(OfflineException.Code.CONFIG_INVALID);
     }
     assertThat(RequestEncoder.encode(deactivate, null).kind()).isEqualTo(RequestKind.DEACTIVATE);
   }
@@ -106,7 +106,12 @@ class RequestEncoderTest {
         "tamga-java/1.0.0");
 
     assertThatThrownBy(() -> RequestEncoder.encode(inputs, null))
-        .isInstanceOf(OfflineException.class).hasMessageContaining("1536");
+        .isInstanceOf(OfflineException.class).hasMessageContaining("1536")
+        .satisfies(e -> {
+          OfflineException failure = (OfflineException) e;
+          assertThat(failure.code()).isEqualTo(OfflineException.Code.REQUEST_TOO_LARGE);
+          assertThat(failure.errorCode()).isEqualTo("OFFLINE_REQUEST_TOO_LARGE");
+        });
   }
 
   @Test
@@ -194,7 +199,12 @@ class RequestEncoderTest {
       String body = text.substring(RequestEncoder.PREFIX.length());
       JsonNode payload = JSON.readTree(Base64.getUrlDecoder().decode(body));
       assertThatThrownBy(() -> RequestEncoder.encode(inputsOf(payload), null))
-          .as(name).isInstanceOf(OfflineException.class);
+          .as(name).isInstanceOf(OfflineException.class).satisfies(e -> {
+            // The server's own OFFLINE_REQUEST_INVALID is never a local failure's name (A47).
+            OfflineException failure = (OfflineException) e;
+            assertThat(failure.code()).isEqualTo(OfflineException.Code.CONFIG_INVALID);
+            assertThat(failure.errorCode()).isEqualTo("OFFLINE_CONFIG_INVALID");
+          });
       checked.add(name);
     }
     assertThat(checked).isEqualTo(BUILD_SIDE_REFUSALS);
