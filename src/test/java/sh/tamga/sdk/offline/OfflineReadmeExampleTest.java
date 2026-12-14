@@ -48,7 +48,7 @@ class OfflineReadmeExampleTest {
   }
 
   @Test
-  void expiredBundleAsksForARenewalAndKeepsAskingForTheSameOne() {
+  void expiredBundleAsksForRenewalAndKeepsAskingForTheSameOne() {
     Fixture fx = new Fixture();
     OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
     fx.activator.importBundle(fx.bundleFor(request).expiresAt(Fixture.START + 1000).build());
