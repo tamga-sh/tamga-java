@@ -858,6 +858,9 @@ API's offline activation plan and its normative amendments (A1-A32). Facts that 
   check; never add detail to it.
 - **Every state write is a read-modify-write inside `StateBackend.exclusive`**; `verifyInstalled`
   only raises the high-water mark on a freshly re-loaded record. The installed bundle is stored
-  canonically, never as imported text.
+  canonically, never as imported text. A path that already holds the lock never calls
+  `exclusive` again (a backend need not be re-entrant: `OfflineActivatorNestedLockTest` uses one
+  that is not), and `verifyInstalled` reports an installed bundle replaced twice in one call as a
+  retryable `STATE_BACKEND` ("call again"), never `STATE_MISSING`.
 - **Never write a `\uXXXX` escape in a test** (checkstyle `AvoidEscapedUnicodeCharacters`): use
   `Character.toChars` helpers.

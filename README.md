@@ -1178,6 +1178,10 @@ element to raise the bar.
   fails with `STATE_BACKEND` instead of running unlocked; a file system that cannot lock fails the
   same way at once. Reads, refusals and no-ops never take the lock or create the directory, and
   `pendingReceipts()` still shows (re-made, unsaved) receipts when the lock cannot be taken.
+  `FileStateBackend.defaultDirectory` takes only lower-case UUID ids, because they become path
+  segments. Keep the directory private to the application's user: the files are created
+  owner-only on POSIX and inherit the directory's ACL on Windows, and an existing file's owner or
+  mode is not checked.
 - **Tests:** `TestBundles` (in `sh.tamga.sdk.testing`) builds a bundle that answers a request an
   activator created, signed by a `TestSigningKey` you trust in the test.
 
