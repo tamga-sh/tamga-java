@@ -89,9 +89,7 @@ public final class OfflineActivator {
       throw OfflineException.invalidRequest("use createDeactivationReceipt for a deactivation");
     }
     synchronized (lock) {
-      Supplier<OfflineRequest> body = () -> createRequestLocked(kind, machine);
-      // A renewal needs an installation, so with no state at all it only refuses.
-      return kind == RequestKind.RENEW ? exclusiveIfState(body) : exclusive(body);
+      return lockToWrite(() -> createRequestLocked(kind, machine));
     }
   }
 
@@ -120,7 +118,7 @@ public final class OfflineActivator {
    */
   public void discardPending() {
     synchronized (lock) {
-      exclusiveIfState(() -> {
+      lockToWrite(() -> {
         discardPendingLocked();
         return null;
       });
@@ -152,7 +150,7 @@ public final class OfflineActivator {
         BundleReader.open(bundleText, config.trustedKeys(), BundleReader.KeyUse.IMPORT);
     checkIdentity(opened);
     synchronized (lock) {
-      return exclusiveIfState(() -> importBundleLocked(bundleText, opened));
+      return lockToWrite(() -> importBundleLocked(bundleText, opened));
     }
   }
 
@@ -229,7 +227,15 @@ public final class OfflineActivator {
    */
   public DeactivationReceipt createDeactivationReceipt() {
     synchronized (lock) {
-      return exclusiveIfState(() -> createDeactivationReceiptLocked());
+      final long now = config.clock().getAsLong();
+      StateRecord record = load();
+      if (record == null) {
+        throw OfflineException.of(OfflineException.Code.STATE_MISSING);
+      }
+      if (record.installed == null) {
+        return lastReceipt(withFreshReceipts(record, now));
+      }
+      return exclusive(() -> createDeactivationReceiptLocked());
     }
   }
 
@@ -241,7 +247,15 @@ public final class OfflineActivator {
    */
   public List<DeactivationReceipt> pendingReceipts() {
     synchronized (lock) {
-      return exclusiveIfState(() -> pendingReceiptsLocked());
+      StateRecord record = load();
+      List<DeactivationReceipt> out = new ArrayList<>();
+      if (record != null) {
+        for (StateRecord.Receipt receipt : withFreshReceipts(record,
+            config.clock().getAsLong()).receipts) {
+          out.add(receiptOf(receipt));
+        }
+      }
+      return out;
     }
   }
 
@@ -262,7 +276,7 @@ public final class OfflineActivator {
    */
   public void clearDeactivationReceipt(String jti) {
     synchronized (lock) {
-      exclusiveIfState(() -> {
+      lockToWrite(() -> {
         clearDeactivationReceiptLocked(jti);
         return null;
       });
@@ -388,11 +402,7 @@ public final class OfflineActivator {
     }
     StateRecord.Installed installed = record.installed;
     if (installed == null) {
-      if (record.receipts.isEmpty()) {
-        throw OfflineException.of(OfflineException.Code.STATE_MISSING);
-      }
-      reMintStaleReceipts(record, now);
-      return receiptOf(record.receipts.get(record.receipts.size() - 1));
+      return lastReceipt(withFreshReceipts(record, now));
     }
     if (record.receipts.size() >= MAX_OUTSTANDING_RECEIPTS) {
       throw OfflineException.of(OfflineException.Code.RECEIPT_LIMIT);
@@ -410,19 +420,6 @@ public final class OfflineActivator {
     record.receipts.add(receipt);
     save(record);
     return receiptOf(receipt);
-  }
-
-  private List<DeactivationReceipt> pendingReceiptsLocked() {
-    final long now = config.clock().getAsLong();
-    List<DeactivationReceipt> out = new ArrayList<>();
-    StateRecord record = load();
-    if (record != null) {
-      reMintStaleReceipts(record, now);
-      for (StateRecord.Receipt receipt : record.receipts) {
-        out.add(receiptOf(receipt));
-      }
-    }
-    return out;
   }
 
   private void clearDeactivationReceiptLocked(String jti) {
@@ -451,26 +448,25 @@ public final class OfflineActivator {
   }
 
   /**
-   * Like {@link #exclusive}, except that with no state yet the body first runs without the lock
-   * (and so without creating the state directory just to lock it): every body passed here only
-   * refuses or returns nothing when there is no state, and a body that turns out to need a write
-   * after all is run again under the lock.
+   * Runs {@code body} on a lock-free snapshot first, and under the lock only if it turns out to
+   * write: a refusal, a no-op or a read never takes the lock (and so never creates the state
+   * directory or the lock file just to look). State is replaced atomically, so an unlocked read
+   * always sees a whole record; a body that reaches {@link #save} is run again under the lock, on
+   * a record loaded under it.
    */
-  private <T> T exclusiveIfState(Supplier<T> body) {
-    if (load() == null) {
-      UNLOCKED.set(Boolean.TRUE);
-      try {
-        return body.get();
-      } catch (NeedsLock e) {
-        // fall through to the locked run
-      } finally {
-        UNLOCKED.remove();
-      }
+  private <T> T lockToWrite(Supplier<T> body) {
+    UNLOCKED.set(Boolean.TRUE);
+    try {
+      return body.get();
+    } catch (NeedsLock e) {
+      // fall through to the locked run
+    } finally {
+      UNLOCKED.remove();
     }
     return exclusive(body);
   }
 
-  /** Thrown by a write attempted while the lock is not held; see {@link #exclusiveIfState}. */
+  /** Thrown by a write attempted while the lock is not held; see {@link #lockToWrite}. */
   private static final class NeedsLock extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
@@ -555,30 +551,64 @@ public final class OfflineActivator {
   }
 
   /**
-   * Re-mints the receipts that are too old or dated in the future, on the trusted time (never
-   * behind the high-water mark, and never refusing on a slipped clock: a receipt must stay
-   * showable). A persisted re-mint is kept for the whole window; a failed persist is not fatal,
-   * the re-minted receipt is shown anyway and the next call tries again.
+   * The record to show receipts from: with every receipt that is too old or dated ahead re-made
+   * on the trusted time (never behind the high-water mark, and never refusing on a slipped
+   * clock: a receipt must stay showable). The re-make is persisted when the lock can be taken and
+   * the write lands; otherwise it is kept in memory only and the receipts are shown anyway, to be
+   * re-made again by the next call.
    */
-  private void reMintStaleReceipts(StateRecord record, long systemNow) {
-    if (!refreshStaleReceipts(record, Math.max(systemNow, record.highWater))) {
-      return;
+  private StateRecord withFreshReceipts(StateRecord record, long systemNow) {
+    if (!anyReceiptStale(record, Math.max(systemNow, record.highWater))) {
+      return record;
     }
     try {
-      save(record);
+      StateRecord saved = exclusive(() -> {
+        StateRecord fresh = load();
+        if (fresh == null) {
+          return null;
+        }
+        refreshStaleReceipts(fresh, Math.max(systemNow, fresh.highWater));
+        save(fresh);
+        return fresh;
+      });
+      if (saved != null) {
+        return saved;
+      }
     } catch (OfflineException e) {
       if (e.code() != OfflineException.Code.STATE_BACKEND) {
         throw e;
       }
     }
+    refreshStaleReceipts(record, Math.max(systemNow, record.highWater));
+    return record;
+  }
+
+  private DeactivationReceipt lastReceipt(StateRecord record) {
+    if (record.receipts.isEmpty()) {
+      throw OfflineException.of(OfflineException.Code.STATE_MISSING);
+    }
+    return receiptOf(record.receipts.get(record.receipts.size() - 1));
+  }
+
+  private static boolean anyReceiptStale(StateRecord record, long now) {
+    for (StateRecord.Receipt receipt : record.receipts) {
+      if (isStale(receipt, now)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isStale(StateRecord.Receipt receipt, long now) {
+    return saturatingSubtract(now, receipt.created) > RECEIPT_MAX_AGE_SECONDS
+        || saturatingSubtract(receipt.created, now) > PENDING_CLOCK_SLACK_SECONDS;
   }
 
   private boolean refreshStaleReceipts(StateRecord record, long now) {
     boolean changed = false;
     for (int i = 0; i < record.receipts.size(); i++) {
       StateRecord.Receipt old = record.receipts.get(i);
-      if (saturatingSubtract(now, old.created) > RECEIPT_MAX_AGE_SECONDS
-          || saturatingSubtract(old.created, now) > PENDING_CLOCK_SLACK_SECONDS) {
+      if (isStale(old, now)) {
         OfflineRequest fresh = build(RequestKind.DEACTIVATE, old.licenseId, old.machineId,
             MachineInfo.none(), now);
         record.receipts.set(i, new StateRecord.Receipt(old.jti, fresh.nonce(), fresh.digest(),

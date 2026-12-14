@@ -1170,7 +1170,8 @@ element to raise the bar.
   The file backend locks a sibling file around every read-modify-write; it needs a local file
   system with working locks. Waiting for that lock is bounded (10 seconds), after which the call
   fails with `STATE_BACKEND` instead of running unlocked; a file system that cannot lock fails the
-  same way at once. Calls that cannot write (nothing stored yet) never create the directory.
+  same way at once. Reads, refusals and no-ops never take the lock or create the directory, and
+  `pendingReceipts()` still shows (re-made, unsaved) receipts when the lock cannot be taken.
 - **Tests:** `TestBundles` (in `sh.tamga.sdk.testing`) builds a bundle that answers a request an
   activator created, signed by a `TestSigningKey` you trust in the test.
 

@@ -145,19 +145,15 @@ class OfflineActivatorHardeningTest {
   }
 
   @Test
-  void writeThatTurnsUpAfterAnEmptyFirstLookIsRunAgainUnderTheLock() {
-    HookBackend backend = new HookBackend();
+  void writeIsNeverPerformedWithoutTheLock() {
+    CountingBackend backend = new CountingBackend();
     Fixture fx = new Fixture(backend, true);
-    fx.install();
-    // Another process installed it right after this call's first look found nothing.
-    backend.emptyLoads = 1;
 
-    DeactivationReceipt receipt = fx.activator.createDeactivationReceipt();
+    fx.activator.createRequest(RequestKind.ACTIVATE);
+    fx.installPending();
 
-    assertThat(receipt.jti()).isNotEmpty();
-    StateRecord stored = fx.sealer().open(backend.inner.snapshot());
-    assertThat(stored.installed).isNull();
-    assertThat(stored.tombstones).containsExactly(receipt.jti());
+    assertThat(backend.stores).isPositive();
+    assertThat(backend.exclusives).isEqualTo(backend.stores);
   }
 
   @Test

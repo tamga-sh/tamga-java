@@ -60,6 +60,13 @@ final class Fixture {
     return bundle;
   }
 
+  /** Completes the pending activation request through the public flow. */
+  String installPending() {
+    String bundle = bundleFor(activator.pendingRequest().get()).build();
+    activator.importBundle(bundle);
+    return bundle;
+  }
+
   static byte[] sealed(MemoryStateBackend backend) {
     return backend.snapshot();
   }

@@ -9,15 +9,9 @@ final class HookBackend implements StateBackend {
   Runnable beforeNextExclusive;
   Runnable beforeEveryExclusive;
   private boolean inHook;
-  /** How many of the next loads pretend there is no state yet. */
-  int emptyLoads;
 
   @Override
   public byte[] load() {
-    if (emptyLoads > 0) {
-      emptyLoads--;
-      return null;
-    }
     return inner.load();
   }
 
