@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.testing.TestBundles;
 import sh.tamga.sdk.testing.TestKeySets;
 import sh.tamga.sdk.testing.TestSigningKey;
@@ -26,9 +27,15 @@ class OfflineReadmeExampleTest {
         VerifiedOffline verified = activator.verifyInstalled();
         return "licensed until " + verified.bundle().expiresAt();
       }
+    } catch (TamgaCheckoutException.LicenseFileExpiredException e) {
+      // The files ran out: ask for a renewal (a pending one is carried again, never replaced).
+      OfflineRequest renewal = activator.pendingRequest().isPresent()
+          ? activator.pendingRequest().get()
+          : activator.createRequest(RequestKind.RENEW);
+      return "expired, carry " + renewal.fileName();
     } catch (OfflineException e) {
       if (e.code() != OfflineException.Code.STATE_TAMPERED) {
-        throw e;
+        throw e;  // STATE_BACKEND is transient (a lock wait, a busy disk): call again
       }
       // Damaged, foreign or tampered state, or a mis-set licence key: all look the same. An
       // activation request starts again from an empty record.
@@ -38,6 +45,19 @@ class OfflineReadmeExampleTest {
         ? activator.pendingRequest().get()
         : activator.createRequest(RequestKind.ACTIVATE, machine);
     return "carry " + request.fileName();
+  }
+
+  @Test
+  void expiredBundleAsksForARenewalAndKeepsAskingForTheSameOne() {
+    Fixture fx = new Fixture();
+    OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+    fx.activator.importBundle(fx.bundleFor(request).expiresAt(Fixture.START + 1000).build());
+    fx.clock.set(Fixture.START + 5000);
+
+    String first = startUp(fx.activator, MachineInfo.none());
+
+    assertThat(first).startsWith("expired, carry tamga-renew-");
+    assertThat(startUp(fx.activator, MachineInfo.none())).isEqualTo(first);
   }
 
   @Test

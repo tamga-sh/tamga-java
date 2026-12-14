@@ -1109,9 +1109,15 @@ static String startUp(OfflineActivator activator, MachineInfo machine) {
       VerifiedOffline verified = activator.verifyInstalled();
       return "licensed until " + verified.bundle().expiresAt();
     }
+  } catch (TamgaCheckoutException.LicenseFileExpiredException e) {
+    // The files ran out: ask for a renewal (a pending one is carried again, never replaced).
+    OfflineRequest renewal = activator.pendingRequest().isPresent()
+        ? activator.pendingRequest().get()
+        : activator.createRequest(RequestKind.RENEW);
+    return "expired, carry " + renewal.fileName();
   } catch (OfflineException e) {
     if (e.code() != OfflineException.Code.STATE_TAMPERED) {
-      throw e;
+      throw e;  // STATE_BACKEND is transient (a lock wait, a busy disk): call again
     }
     // Damaged, foreign or tampered state, or a mis-set licence key: all look the same. An
     // activation request starts again from an empty record.
