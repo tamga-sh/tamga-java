@@ -1,5 +1,7 @@
 package sh.tamga.sdk.offline;
 
+import java.util.Objects;
+
 /**
  * What a verified bundle says about itself: the signed envelope's claims, not the licence and
  * machine files inside it (those are on {@link VerifiedOffline}).
@@ -75,6 +77,32 @@ public final class BundleInfo {
   /** Lower-case hex SHA-256 of the text of the request it answers. */
   public String requestDigest() {
     return requestDigest;
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    if (this == other) {
+      return true;
+    }
+    if (other == null || getClass() != other.getClass()) {
+      return false;
+    }
+    BundleInfo that = (BundleInfo) other;
+    return Objects.equals(kind, that.kind)
+        && Objects.equals(jti, that.jti)
+        && Objects.equals(issuedAt, that.issuedAt)
+        && Objects.equals(expiresAt, that.expiresAt)
+        && Objects.equals(keyId, that.keyId)
+        && Objects.equals(licenseId, that.licenseId)
+        && Objects.equals(machineId, that.machineId)
+        && Objects.equals(requestNonce, that.requestNonce)
+        && Objects.equals(requestDigest, that.requestDigest);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(kind, jti, issuedAt, expiresAt, keyId, licenseId, machineId,
+        requestNonce, requestDigest);
   }
 
   @Override

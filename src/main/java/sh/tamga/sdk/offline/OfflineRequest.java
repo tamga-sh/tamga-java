@@ -1,6 +1,7 @@
 package sh.tamga.sdk.offline;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 /**
  * A request ready to be carried to the offline activation page: the {@code tor1.} text (shown as a
@@ -68,6 +69,28 @@ public final class OfflineRequest {
   /** Lower-case hex SHA-256 of {@link #text()}. */
   public String digest() {
     return digest;
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    if (this == other) {
+      return true;
+    }
+    if (other == null || getClass() != other.getClass()) {
+      return false;
+    }
+    OfflineRequest that = (OfflineRequest) other;
+    return Objects.equals(kind, that.kind)
+        && Objects.equals(text, that.text)
+        && Objects.equals(fileName, that.fileName)
+        && Objects.equals(url, that.url)
+        && Objects.equals(nonce, that.nonce)
+        && Objects.equals(digest, that.digest);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(kind, text, fileName, url, nonce, digest);
   }
 
   @Override

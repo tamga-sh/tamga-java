@@ -71,7 +71,7 @@ class OfflineActivatorFlowTest {
     assertThat(verified.bundle().kind()).isEqualTo(RequestKind.ACTIVATE);
     assertThat(verified.trustedNow()).isEqualTo(Fixture.START);
     assertThat(fx.activator.status().state()).isEqualTo(OfflineStatus.State.INSTALLED);
-    assertThat(fx.activator.status().expiry()).isEqualTo(verified.bundle().expiresAt());
+    assertThat(fx.activator.status().expiry()).hasValue(verified.bundle().expiresAt());
     assertThat(fx.activator.pendingRequest()).isEmpty();
     assertThat(fx.activator.verifyInstalled().bundle().jti()).isEqualTo(verified.bundle().jti());
   }

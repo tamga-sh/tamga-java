@@ -109,7 +109,7 @@ class OfflineActivatorTimeTest {
     fx.clock.addAndGet(50 * 365 * DAY);
 
     assertThat(fx.activator.verifyInstalled().bundle().expiresAt()).isNull();
-    assertThat(fx.activator.status().expiry()).isNull();
+    assertThat(fx.activator.status().expiry()).isEmpty();
   }
 
   @Test

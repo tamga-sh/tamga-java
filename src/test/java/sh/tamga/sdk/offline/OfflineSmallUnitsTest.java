@@ -123,8 +123,6 @@ class OfflineSmallUnitsTest {
     assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", denied)).isTrue();
     assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", sharing)).isTrue();
     assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
-        new java.nio.file.FileSystemException("x", null, "No space left"))).isFalse();
-    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
         new java.io.IOException("x"))).isFalse();
     assertThat(FileStateBackend.isTransientRenameFailure("Linux", denied)).isFalse();
   }

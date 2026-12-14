@@ -1,5 +1,7 @@
 package sh.tamga.sdk.offline;
 
+import java.util.Objects;
+
 /** A deactivation request, with the id of the bundle whose seat it frees. */
 public final class DeactivationReceipt {
 
@@ -30,6 +32,25 @@ public final class DeactivationReceipt {
   /** The request to carry to the page. */
   public OfflineRequest request() {
     return request;
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    if (this == other) {
+      return true;
+    }
+    if (other == null || getClass() != other.getClass()) {
+      return false;
+    }
+    DeactivationReceipt that = (DeactivationReceipt) other;
+    return Objects.equals(jti, that.jti)
+        && Objects.equals(request, that.request)
+        && Objects.equals(createdAt, that.createdAt);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(jti, request, createdAt);
   }
 
   @Override

@@ -1,5 +1,7 @@
 package sh.tamga.sdk.offline;
 
+import java.util.Objects;
+
 /**
  * Optional facts about the machine, copied onto the machine record the server creates. Unset
  * members are omitted from the request, never sent as {@code null}.
@@ -66,6 +68,28 @@ public final class MachineInfo {
   /** The disk in megabytes, or {@code null}. */
   public Long disk() {
     return disk;
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    if (this == other) {
+      return true;
+    }
+    if (other == null || getClass() != other.getClass()) {
+      return false;
+    }
+    MachineInfo that = (MachineInfo) other;
+    return Objects.equals(name, that.name)
+        && Objects.equals(hostname, that.hostname)
+        && Objects.equals(platform, that.platform)
+        && Objects.equals(cores, that.cores)
+        && Objects.equals(memory, that.memory)
+        && Objects.equals(disk, that.disk);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(name, hostname, platform, cores, memory, disk);
   }
 
   /** Builds a {@link MachineInfo}. */

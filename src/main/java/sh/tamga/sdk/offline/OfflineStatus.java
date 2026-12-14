@@ -1,5 +1,8 @@
 package sh.tamga.sdk.offline;
 
+import java.util.Objects;
+import java.util.OptionalLong;
+
 /**
  * Where an {@link OfflineActivator} stands. Whether a deactivation receipt is still waiting to be
  * carried to the page is a separate question: {@link OfflineActivator#receiptOutstanding()}.
@@ -61,11 +64,30 @@ public final class OfflineStatus {
   }
 
   /**
-   * The installed bundle's files' expiry in {@link State#INSTALLED}, Unix seconds; {@code null}
-   * for files that never expire and in every other state.
+   * The installed bundle's files' expiry in {@link State#INSTALLED}, Unix seconds; empty for files
+   * that never expire and in every other state.
    */
-  public Long expiry() {
-    return expiry;
+  public OptionalLong expiry() {
+    return expiry == null ? OptionalLong.empty() : OptionalLong.of(expiry);
+  }
+
+  @Override
+  public boolean equals(Object other) {
+    if (this == other) {
+      return true;
+    }
+    if (other == null || getClass() != other.getClass()) {
+      return false;
+    }
+    OfflineStatus that = (OfflineStatus) other;
+    return Objects.equals(state, that.state)
+        && Objects.equals(pendingKind, that.pendingKind)
+        && Objects.equals(expiry, that.expiry);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(state, pendingKind, expiry);
   }
 
   @Override

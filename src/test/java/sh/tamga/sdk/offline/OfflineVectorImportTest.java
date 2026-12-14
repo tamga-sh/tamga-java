@@ -102,7 +102,7 @@ class OfflineVectorImportTest {
 
     assertThat(verified.bundle().kind()).isEqualTo(RequestKind.RENEW);
     assertThat(verified.bundle().expiresAt()).isNull();
-    assertThat(activator.status().expiry()).isNull();
+    assertThat(activator.status().expiry()).isEmpty();
     assertThat(activator.verifyInstalled().bundle().jti())
         .isEqualTo(renew.path("payload").path("meta").path("jti").asText());
   }

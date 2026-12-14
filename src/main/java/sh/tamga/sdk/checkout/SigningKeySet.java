@@ -139,6 +139,9 @@ public final class SigningKeySet {
    * current signing keys and {@code retired} the ones rotated out, which still verify what they
    * signed. An offline bundle is imported only if an active key signed it, and an installed one
    * keeps verifying under a retired key.
+   *
+   * @throws IllegalArgumentException if a key is listed both as active and as retired: which of
+   *     the two the caller meant is not something to guess for a trust anchor.
    */
   public static SigningKeySet ofPublicKeys(Collection<String> active,
       Collection<String> retired) {
@@ -147,6 +150,12 @@ public final class SigningKeySet {
       for (String publicKey : retired) {
         byte[] decoded = decodeOrThrow(publicKey);
         String keyId = MlDsa87.keyId(decoded);
+        for (Entry activeEntry : entries) {
+          if (activeEntry.computedKeyId.equals(keyId)) {
+            throw new IllegalArgumentException("Signing key " + keyId
+                + " is listed as both active and retired");
+          }
+        }
         entries.add(new Entry(SigningKey.retiredMlDsa87(keyId, publicKey), decoded, keyId));
       }
     }

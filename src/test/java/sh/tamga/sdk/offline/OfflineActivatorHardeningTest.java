@@ -217,6 +217,16 @@ class OfflineActivatorHardeningTest {
   }
 
   @Test
+  void keyListedAsBothActiveAndRetiredIsRefused() {
+    TestSigningKey key = TestSigningKey.generate();
+
+    assertThatThrownBy(() -> SigningKeySet.ofPublicKeys(Arrays.asList(key.publicKeyBase64()),
+        Arrays.asList(key.publicKeyBase64())))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(key.keyId());
+  }
+
+  @Test
   void retiredKeysConfiguredThroughThePublicConstructorVerifyButDoNotImport() {
     Fixture fx = new Fixture();
     fx.install();
