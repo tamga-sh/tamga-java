@@ -16,7 +16,7 @@ import sh.tamga.sdk.support.OfflineVectors;
 class OfflineVectorProvenanceTest {
 
   private static final Pattern ROW =
-      Pattern.compile("\\| `(offline-[a-z-]+-v1\\.json)` \\| `([0-9a-f]{64})` \\|");
+      Pattern.compile("\\| `((?:server-minted/)?[a-z0-9_-]+\\.[a-z]+)` \\| `([0-9a-f]{64})` \\|");
 
   private static String sha256(byte[] data) throws NoSuchAlgorithmException {
     byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
@@ -45,7 +45,7 @@ class OfflineVectorProvenanceTest {
           .isEqualTo(rows.group(2));
       checked++;
     }
-    assertThat(checked).isEqualTo(2);
+    assertThat(checked).isEqualTo(9);
   }
 
   @Test

@@ -92,6 +92,9 @@ class BundleReaderVectorTest {
         }
         assertThat(failure.getMessage()).as(name).isEqualTo(message);
         assertThat(failure.getCause()).as(name + " must not leak a cause").isNull();
+        // A9/A24: the bare error, for everything at or before the signature check as for the rest.
+        assertThat(failure.getMessage()).as(name)
+            .isEqualTo("The offline bundle is not valid (OFFLINE_BUNDLE_INVALID).");
       }
       refused++;
     }

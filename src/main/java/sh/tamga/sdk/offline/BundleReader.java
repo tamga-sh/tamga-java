@@ -1,6 +1,7 @@
 package sh.tamga.sdk.offline;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -51,9 +52,12 @@ final class BundleReader {
     final String fingerprint;
     final String licenseFile;
     final String machineFile;
+    /** The bundle re-armoured from its signed members only: what the state keeps. */
+    final String canonical;
 
     Opened(BundleInfo info, String accountId, String productId, String fingerprint,
-        String licenseFile, String machineFile) {
+        String licenseFile, String machineFile, String canonical) {
+      this.canonical = canonical;
       this.info = info;
       this.accountId = accountId;
       this.productId = productId;
@@ -99,10 +103,25 @@ final class BundleReader {
     if (!vouched) {
       throw OfflineException.bundleInvalid();
     }
-    return shape(TamgaJsonMapper.strictReader().readTree(Base64.getDecoder().decode(enc)));
+    return shape(TamgaJsonMapper.strictReader().readTree(Base64.getDecoder().decode(enc)),
+        canonicalText(enc, envelope.get("sig").asText()));
   }
 
-  private static Opened shape(JsonNode payload) {
+  /**
+   * The bundle as the issuer armours it, from the signed members alone: unknown members and
+   * padding (which no signature covers) are dropped, so they cannot grow the stored record.
+   */
+  private static String canonicalText(String enc, String sig) throws IOException {
+    ObjectNode envelope = TamgaJsonMapper.instance().createObjectNode();
+    envelope.put("enc", enc);
+    envelope.put("sig", sig);
+    envelope.put("alg", ALG);
+    String body = Base64.getEncoder().encodeToString(
+        TamgaJsonMapper.instance().writeValueAsBytes(envelope));
+    return PEM_HEADER + "\n" + body + "\n" + PEM_FOOTER + "\n";
+  }
+
+  private static Opened shape(JsonNode payload, String canonical) {
     if (payload == null || !payload.isObject()) {
       throw OfflineException.bundleInvalid();
     }
@@ -138,7 +157,7 @@ final class BundleReader {
     BundleInfo info = new BundleInfo(kind, jti, issuedAt, expiresAt, kid, licenseId, machineId,
         nonce, digest);
     return new Opened(info, canonicalId(attributes, "account_id"),
-        canonicalId(attributes, "product_id"), fingerprint, licenseFile, machineFile);
+        canonicalId(attributes, "product_id"), fingerprint, licenseFile, machineFile, canonical);
   }
 
   /** The base64 between the armour lines, ASCII whitespace removed wherever it appears. */
