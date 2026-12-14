@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import sh.tamga.sdk.checkout.LicenseVerifyOptions;
 import sh.tamga.sdk.checkout.OfflineCheckout;
 import sh.tamga.sdk.checkout.VerifiedLicenseAndMachine;
@@ -42,6 +43,9 @@ public final class OfflineActivator {
   private static final long RECEIPT_MAX_AGE_SECONDS = 7L * 24 * 60 * 60;
   /** {@link #verifyInstalled} persists the high-water mark at most this often. */
   private static final long PERSIST_INTERVAL_SECONDS = 60;
+
+  /** Set while a body runs without the state lock, so that a write is caught, not performed. */
+  private static final ThreadLocal<Boolean> UNLOCKED = new ThreadLocal<>();
 
   private final OfflineConfig config;
   private final StateBackend backend;
@@ -85,7 +89,9 @@ public final class OfflineActivator {
       throw OfflineException.invalidRequest("use createDeactivationReceipt for a deactivation");
     }
     synchronized (lock) {
-      return exclusive(() -> createRequestLocked(kind, machine));
+      Supplier<OfflineRequest> body = () -> createRequestLocked(kind, machine);
+      // A renewal needs an installation, so with no state at all it only refuses.
+      return kind == RequestKind.RENEW ? exclusiveIfState(body) : exclusive(body);
     }
   }
 
@@ -114,7 +120,10 @@ public final class OfflineActivator {
    */
   public void discardPending() {
     synchronized (lock) {
-      exclusiveVoid(() -> discardPendingLocked());
+      exclusiveIfState(() -> {
+        discardPendingLocked();
+        return null;
+      });
     }
   }
 
@@ -143,7 +152,7 @@ public final class OfflineActivator {
         BundleReader.open(bundleText, config.trustedKeys(), BundleReader.KeyUse.IMPORT);
     checkIdentity(opened);
     synchronized (lock) {
-      return exclusive(() -> importBundleLocked(bundleText, opened));
+      return exclusiveIfState(() -> importBundleLocked(bundleText, opened));
     }
   }
 
@@ -166,26 +175,42 @@ public final class OfflineActivator {
    */
   public VerifiedOffline verifyInstalled() {
     synchronized (lock) {
-      long systemNow = config.clock().getAsLong();
-      StateRecord record = load();
-      if (record == null || record.installed == null) {
+      VerifiedOffline verified = verifyInstalledPass();
+      if (verified == null) {
+        // Another process replaced the installed bundle (a renewal) between the verification and
+        // the locked write: verify what is installed now, once. A record still moving after that
+        // is reported, not chased.
+        verified = verifyInstalledPass();
+      }
+      if (verified == null) {
         throw OfflineException.of(OfflineException.Code.STATE_MISSING);
-      }
-      requireNotRevoked(record);
-      long trusted = trustedFrom(record, systemNow);
-      BundleReader.Opened opened = BundleReader.open(record.installed.bundle,
-          config.trustedKeys(), BundleReader.KeyUse.INSTALLED);
-      checkIdentity(opened);
-      if (opened.info.issuedAt() > saturatingAdd(trusted, ISSUED_AT_SKEW_SECONDS)) {
-        throw new TamgaCheckoutException.FileNotYetValidException(opened.info.issuedAt(),
-            trusted);
-      }
-      VerifiedOffline verified = verifyFiles(opened, trusted);
-      if (systemNow >= saturatingAdd(record.highWater, PERSIST_INTERVAL_SECONDS)) {
-        raiseHighWater(systemNow, record.installed.jti);
       }
       return verified;
     }
+  }
+
+  /** One verification; {@code null} when the installed bundle changed under the locked write. */
+  private VerifiedOffline verifyInstalledPass() {
+    long systemNow = config.clock().getAsLong();
+    StateRecord record = load();
+    if (record == null || record.installed == null) {
+      throw OfflineException.of(OfflineException.Code.STATE_MISSING);
+    }
+    requireNotRevoked(record);
+    long trusted = trustedFrom(record, systemNow);
+    BundleReader.Opened opened = BundleReader.open(record.installed.bundle,
+        config.trustedKeys(), BundleReader.KeyUse.INSTALLED);
+    checkIdentity(opened);
+    if (opened.info.issuedAt() > saturatingAdd(trusted, ISSUED_AT_SKEW_SECONDS)) {
+      throw new TamgaCheckoutException.FileNotYetValidException(opened.info.issuedAt(),
+          trusted);
+    }
+    VerifiedOffline verified = verifyFiles(opened, trusted);
+    if (systemNow >= saturatingAdd(record.highWater, PERSIST_INTERVAL_SECONDS)
+        && !raiseHighWater(systemNow, record.installed.jti)) {
+      return null;
+    }
+    return verified;
   }
 
   /**
@@ -204,7 +229,7 @@ public final class OfflineActivator {
    */
   public DeactivationReceipt createDeactivationReceipt() {
     synchronized (lock) {
-      return exclusive(() -> createDeactivationReceiptLocked());
+      return exclusiveIfState(() -> createDeactivationReceiptLocked());
     }
   }
 
@@ -216,7 +241,7 @@ public final class OfflineActivator {
    */
   public List<DeactivationReceipt> pendingReceipts() {
     synchronized (lock) {
-      return exclusive(() -> pendingReceiptsLocked());
+      return exclusiveIfState(() -> pendingReceiptsLocked());
     }
   }
 
@@ -237,7 +262,10 @@ public final class OfflineActivator {
    */
   public void clearDeactivationReceipt(String jti) {
     synchronized (lock) {
-      exclusiveVoid(() -> clearDeactivationReceiptLocked(jti));
+      exclusiveIfState(() -> {
+        clearDeactivationReceiptLocked(jti);
+        return null;
+      });
     }
   }
 
@@ -413,12 +441,41 @@ public final class OfflineActivator {
     return "OfflineActivator{config=" + config + "}";
   }
 
-  private <T> T exclusive(java.util.function.Supplier<T> body) {
+  private <T> T exclusive(Supplier<T> body) {
     try {
       return backend.exclusive(body::get);
     } catch (IOException e) {
       throw new OfflineException(OfflineException.Code.STATE_BACKEND,
           "The offline state could not be locked.", e);
+    }
+  }
+
+  /**
+   * Like {@link #exclusive}, except that with no state yet the body first runs without the lock
+   * (and so without creating the state directory just to lock it): every body passed here only
+   * refuses or returns nothing when there is no state, and a body that turns out to need a write
+   * after all is run again under the lock.
+   */
+  private <T> T exclusiveIfState(Supplier<T> body) {
+    if (load() == null) {
+      UNLOCKED.set(Boolean.TRUE);
+      try {
+        return body.get();
+      } catch (NeedsLock e) {
+        // fall through to the locked run
+      } finally {
+        UNLOCKED.remove();
+      }
+    }
+    return exclusive(body);
+  }
+
+  /** Thrown by a write attempted while the lock is not held; see {@link #exclusiveIfState}. */
+  private static final class NeedsLock extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    NeedsLock() {
+      super(null, null, false, false);
     }
   }
 
@@ -432,24 +489,30 @@ public final class OfflineActivator {
   /**
    * Raises the high-water mark on a freshly loaded record. The record the verification read may be
    * out of date by now (another process deactivated, renewed or imported meanwhile), and writing
-   * it back would undo that: a lost update could bring a handed-back bundle back. For the same
-   * reason the fresh record must still hold the bundle that was just verified, else the call has
-   * nothing true to report; and a record that has vanished is never created from nothing.
+   * it back would undo that: a lost update could bring a handed-back bundle back. So the fresh
+   * record must still hold the bundle that was just verified: a handed-back one is {@code
+   * OFFLINE_BUNDLE_REVOKED}, nothing installed is {@code STATE_MISSING} (a vanished record is
+   * never created from nothing), and a different installed bundle answers {@code false}: the
+   * caller verifies that one instead.
    */
-  private void raiseHighWater(long systemNow, String verifiedJti) {
-    exclusiveVoid(() -> {
+  private boolean raiseHighWater(long systemNow, String verifiedJti) {
+    return exclusive(() -> {
       StateRecord fresh = load();
-      if (fresh == null || fresh.installed == null
-          || !fresh.installed.jti.equals(verifiedJti)) {
-        boolean handedBack = fresh != null && fresh.tombstones.contains(verifiedJti);
-        throw OfflineException.of(handedBack ? OfflineException.Code.BUNDLE_REVOKED
-            : OfflineException.Code.STATE_MISSING);
+      if (fresh != null && fresh.tombstones.contains(verifiedJti)) {
+        throw OfflineException.of(OfflineException.Code.BUNDLE_REVOKED);
+      }
+      if (fresh == null || fresh.installed == null) {
+        throw OfflineException.of(OfflineException.Code.STATE_MISSING);
       }
       requireNotRevoked(fresh);
+      if (!fresh.installed.jti.equals(verifiedJti)) {
+        return false;
+      }
       if (fresh.highWater < systemNow) {
         fresh.highWater = systemNow;
         save(fresh);
       }
+      return true;
     });
   }
 
@@ -476,6 +539,9 @@ public final class OfflineActivator {
   }
 
   private void save(StateRecord record) {
+    if (UNLOCKED.get() != null) {
+      throw new NeedsLock();
+    }
     record.writes = record.writes == Long.MAX_VALUE ? record.writes : record.writes + 1;
     byte[] sealed = sealer.seal(record);
     try {

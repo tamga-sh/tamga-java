@@ -193,7 +193,7 @@ class OfflineActivatorFlowTest {
   }
 
   @Test
-  void unknownKindWithAValidSignatureIsOfflineBundleInvalid() {
+  void unknownKindWithValidSignatureIsOfflineBundleInvalid() {
     final Fixture fx = new Fixture();
     final OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
     final String bundle = fx.bundleFor(request).build();

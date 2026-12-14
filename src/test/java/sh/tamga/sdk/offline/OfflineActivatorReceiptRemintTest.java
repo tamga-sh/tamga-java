@@ -15,7 +15,7 @@ class OfflineActivatorReceiptRemintTest {
     FlakyBackend backend = new FlakyBackend();
     Fixture fx = new Fixture(backend, true);
     fx.install();
-    DeactivationReceipt first = fx.activator.createDeactivationReceipt();
+    final DeactivationReceipt first = fx.activator.createDeactivationReceipt();
     fx.clock.addAndGet(EIGHT_DAYS);
     backend.failStore = true;
 
@@ -30,7 +30,7 @@ class OfflineActivatorReceiptRemintTest {
   }
 
   @Test
-  void aReMintedReceiptIsKeptForTheWholeWindow() {
+  void reMintedReceiptIsKeptForTheWholeWindow() {
     Fixture fx = new Fixture();
     fx.install();
     fx.activator.createDeactivationReceipt();
@@ -63,7 +63,7 @@ class OfflineActivatorReceiptRemintTest {
   }
 
   @Test
-  void aReceiptStaysShowableWhileTheClockIsBehindTheTolerance() {
+  void receiptStaysShowableWhileTheClockIsBehindTheTolerance() {
     Fixture fx = new Fixture();
     fx.install();
     fx.activator.createDeactivationReceipt();

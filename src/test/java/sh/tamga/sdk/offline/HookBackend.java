@@ -7,9 +7,17 @@ final class HookBackend implements StateBackend {
 
   final MemoryStateBackend inner = new MemoryStateBackend();
   Runnable beforeNextExclusive;
+  Runnable beforeEveryExclusive;
+  private boolean inHook;
+  /** How many of the next loads pretend there is no state yet. */
+  int emptyLoads;
 
   @Override
   public byte[] load() {
+    if (emptyLoads > 0) {
+      emptyLoads--;
+      return null;
+    }
     return inner.load();
   }
 
@@ -20,10 +28,20 @@ final class HookBackend implements StateBackend {
 
   @Override
   public <T> T exclusive(Critical<T> action) throws IOException {
-    Runnable hook = beforeNextExclusive;
-    beforeNextExclusive = null;
-    if (hook != null) {
-      hook.run();
+    if (!inHook) {
+      inHook = true;
+      try {
+        Runnable hook = beforeNextExclusive;
+        beforeNextExclusive = null;
+        if (hook != null) {
+          hook.run();
+        }
+        if (beforeEveryExclusive != null) {
+          beforeEveryExclusive.run();
+        }
+      } finally {
+        inHook = false;
+      }
     }
     return inner.exclusive(action);
   }

@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import sh.tamga.sdk.checkout.SigningKeySet;
 import sh.tamga.sdk.testing.TestSigningKey;
@@ -61,7 +63,7 @@ class OfflineActivatorHardeningTest {
   }
 
   @Test
-  void verifyInstalledNeverCreatesARecordFromNothing() {
+  void verifyInstalledNeverCreatesRecordFromNothing() {
     HookBackend backend = new HookBackend();
     Fixture fx = new Fixture(backend, true);
     fx.install();
@@ -76,10 +78,58 @@ class OfflineActivatorHardeningTest {
   }
 
   @Test
-  void verifyInstalledRefusesABundleHandedBackAndReplacedUnderTheLock() {
+  void verifyInstalledVerifiesTheFreshRecordWhenAnotherProcessRenewedUnderTheLock() {
     HookBackend backend = new HookBackend();
     Fixture fx = new Fixture(backend, true);
-    OfflineActivator other = new OfflineActivator(fx.config(backend,
+    final OfflineActivator other = new OfflineActivator(fx.config(backend,
+        sh.tamga.sdk.testing.TestKeySets.active(fx.signer)).build());
+    fx.install();
+    final String first = other.verifyInstalled().bundle().jti();
+    fx.clock.addAndGet(120);
+    final AtomicReference<String> renewed = new AtomicReference<>();
+    backend.beforeNextExclusive = () -> {
+      OfflineRequest request = other.createRequest(RequestKind.RENEW);
+      renewed.set(other.importBundle(fx.bundleFor(request).kind(RequestKind.RENEW).build())
+          .bundle().jti());
+      fx.clock.addAndGet(100);
+    };
+
+    VerifiedOffline verified = fx.activator.verifyInstalled();
+
+    assertThat(renewed.get()).isNotEqualTo(first);
+    assertThat(verified.bundle().jti()).isEqualTo(renewed.get());
+    assertThat(fx.sealer().open(backend.inner.snapshot()).highWater)
+        .isEqualTo(Fixture.START + 220);
+  }
+
+  @Test
+  void verifyInstalledRetriesOnlyOnceWhenTheRecordKeepsChanging() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    final OfflineActivator other = new OfflineActivator(fx.config(backend,
+        sh.tamga.sdk.testing.TestKeySets.active(fx.signer)).build());
+    fx.install();
+    other.verifyInstalled();
+    fx.clock.addAndGet(120);
+    final AtomicInteger renewals = new AtomicInteger();
+    backend.beforeEveryExclusive = () -> {
+      if (renewals.incrementAndGet() <= 3) {
+        OfflineRequest request = other.createRequest(RequestKind.RENEW);
+        other.importBundle(fx.bundleFor(request).kind(RequestKind.RENEW).build());
+        fx.clock.addAndGet(100);
+      }
+    };
+
+    assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.STATE_MISSING));
+    assertThat(renewals.get()).isEqualTo(2);
+  }
+
+  @Test
+  void verifyInstalledRefusesBundleHandedBackAndReplacedUnderTheLock() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    final OfflineActivator other = new OfflineActivator(fx.config(backend,
         sh.tamga.sdk.testing.TestKeySets.active(fx.signer)).build());
     fx.install();
     fx.activator.verifyInstalled();
@@ -92,6 +142,22 @@ class OfflineActivatorHardeningTest {
 
     assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
         e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_REVOKED));
+  }
+
+  @Test
+  void writeThatTurnsUpAfterAnEmptyFirstLookIsRunAgainUnderTheLock() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    fx.install();
+    // Another process installed it right after this call's first look found nothing.
+    backend.emptyLoads = 1;
+
+    DeactivationReceipt receipt = fx.activator.createDeactivationReceipt();
+
+    assertThat(receipt.jti()).isNotEmpty();
+    StateRecord stored = fx.sealer().open(backend.inner.snapshot());
+    assertThat(stored.installed).isNull();
+    assertThat(stored.tombstones).containsExactly(receipt.jti());
   }
 
   @Test

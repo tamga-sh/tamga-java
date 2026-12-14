@@ -57,4 +57,26 @@ class OfflineActivatorEmptyStateTest {
     fx.activator.createRequest(RequestKind.ACTIVATE);
     expect(fx.activator::verifyInstalled, OfflineException.Code.STATE_MISSING);
   }
+
+  @Test
+  void callsThatCannotWriteNeverCreateTheStateDirectory(@org.junit.jupiter.api.io.TempDir
+      java.nio.file.Path temp) {
+    java.nio.file.Path stateDir = temp.resolve("not-yet");
+    Fixture fx = new Fixture(FileStateBackend.inDirectory(stateDir), true);
+    final String bundle = TestBundles.builder(fx.signer).issuedAt(Fixture.START).build();
+
+    assertThat(fx.activator.pendingReceipts()).isEmpty();
+    assertThat(fx.activator.status().state()).isEqualTo(OfflineStatus.State.NONE);
+    fx.activator.discardPending();
+    fx.activator.clearDeactivationReceipt("01936f3e-0000-7000-8000-00000000c001");
+    expect(fx.activator::createDeactivationReceipt, OfflineException.Code.STATE_MISSING);
+    expect(fx.activator::verifyInstalled, OfflineException.Code.STATE_MISSING);
+    expect(() -> fx.activator.createRequest(RequestKind.RENEW),
+        OfflineException.Code.STATE_MISSING);
+    expect(() -> fx.activator.importBundle(bundle), OfflineException.Code.NO_PENDING_REQUEST);
+
+    assertThat(stateDir).doesNotExist();
+    fx.activator.createRequest(RequestKind.ACTIVATE);
+    assertThat(stateDir).isDirectory();
+  }
 }
