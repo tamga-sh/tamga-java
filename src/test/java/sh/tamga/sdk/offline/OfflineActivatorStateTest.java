@@ -68,7 +68,7 @@ class OfflineActivatorStateTest {
   }
 
   @Test
-  void anActivationRecoversFromTamperedStateButNothingElseDoes() {
+  void activationRecoversFromTamperedStateButNothingElseDoes() {
     Fixture fx = new Fixture();
     fx.install();
     byte[] damaged = fx.state.snapshot();

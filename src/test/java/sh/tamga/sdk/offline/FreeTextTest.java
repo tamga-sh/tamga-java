@@ -85,7 +85,7 @@ class FreeTextTest {
   }
 
   @Test
-  void anUnpairedSurrogateIsRefusedBecauseItCannotBeEncoded() {
+  void unpairedSurrogateIsRefusedBecauseItCannotBeEncoded() {
     String high = String.valueOf((char) 0xD800);
     String low = String.valueOf((char) 0xDC00);
     assertThat(FreeText.isValid("a" + high + "b", 64)).isFalse();

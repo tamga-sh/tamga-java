@@ -123,8 +123,7 @@ final class RequestEncoder {
     } catch (IllegalArgumentException e) {
       return false;
     }
-    return decoded.length == NONCE_BYTES
-        && nonce.equals(Base64.getUrlEncoder().withoutPadding().encodeToString(decoded));
+    return nonce.equals(Base64.getUrlEncoder().withoutPadding().encodeToString(decoded));
   }
 
   static String hex(byte[] bytes) {

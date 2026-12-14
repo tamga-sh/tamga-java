@@ -185,8 +185,7 @@ final class StateRecord {
   }
 
   private static StateRecord parse(JsonNode root) {
-    if (root == null || !root.isObject() || root.path("v").asInt(-1) != VERSION
-        || !root.path("v").isInt()) {
+    if (!root.isObject() || root.path("v").asInt(-1) != VERSION || !root.path("v").isInt()) {
       throw tampered();
     }
     StateRecord record = new StateRecord();
@@ -235,7 +234,7 @@ final class StateRecord {
   }
 
   private static String text(JsonNode node, String name) {
-    JsonNode member = node == null ? null : node.get(name);
+    JsonNode member = node.get(name);
     if (member == null || !member.isTextual()) {
       throw tampered();
     }
@@ -251,7 +250,7 @@ final class StateRecord {
   }
 
   private static long number(JsonNode node, String name) {
-    JsonNode member = node == null ? null : node.get(name);
+    JsonNode member = node.get(name);
     if (member == null || !member.isIntegralNumber() || !member.canConvertToLong()) {
       throw tampered();
     }

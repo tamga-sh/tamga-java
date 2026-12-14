@@ -83,7 +83,7 @@ class OfflineActivatorEdgeTest {
   }
 
   @Test
-  void anInstalledBundleIssuedAheadOfTheTrustedTimeIsNotYetValid() {
+  void installedBundleIssuedAheadOfTheTrustedTimeIsNotYetValid() {
     Fixture fx = new Fixture();
     fx.clock.addAndGet(1_000);
     fx.install();

@@ -87,7 +87,7 @@ final class BundleReader {
     String body = armourBody(text);
     JsonNode envelope = TamgaJsonMapper.strictReader().readTree(
         Base64.getDecoder().decode(body));
-    if (envelope == null || !envelope.isObject() || !isText(envelope, "enc")
+    if (!envelope.isObject() || !isText(envelope, "enc")
         || !isText(envelope, "sig") || !isText(envelope, "alg")
         || !ALG.equals(envelope.get("alg").asText())) {
       throw OfflineException.bundleInvalid();
@@ -136,7 +136,7 @@ final class BundleReader {
   }
 
   private static Opened shape(JsonNode payload, String canonical) {
-    if (payload == null || !payload.isObject()) {
+    if (!payload.isObject()) {
       throw OfflineException.bundleInvalid();
     }
     JsonNode data = payload.get("data");

@@ -92,4 +92,50 @@ class OfflineSmallUnitsTest {
             .publicKeyBase64()))
         .isNotEqualTo("kid").isNotEqualTo(null);
   }
+
+  @Test
+  void sdkIdNamesTheVersionOrDev() {
+    assertThat(SdkId.forVersion(null)).isEqualTo("tamga-java/dev");
+    assertThat(SdkId.forVersion("1.2.3")).isEqualTo("tamga-java/1.2.3");
+  }
+
+  @Test
+  void machineAndFingerprintFaultsAreRefused() {
+    refused(request(null, "not-a-uuid", "fp", "custom", null));
+    refused(request(null, null, "lone" + (char) 0xd800 + "surrogate", "custom", null));
+    assertThat(RequestEncoder.encode(request(null, null, "fp", "custom", null), "///").url())
+        .isNotNull();
+  }
+
+  @Test
+  void androidIsRecognisedByVendorOrRuntime() {
+    assertThat(FileStateBackend.isAndroid("The Android Project", "x")).isTrue();
+    assertThat(FileStateBackend.isAndroid("Oracle", "Android Runtime")).isTrue();
+    assertThat(FileStateBackend.isAndroid("Oracle", "OpenJDK")).isFalse();
+  }
+
+  @Test
+  void onlyWindowsTreatsSharingViolationAsTransient() {
+    java.io.IOException denied = new java.nio.file.AccessDeniedException("x");
+    java.io.IOException sharing = new java.nio.file.FileSystemException("x", null,
+        "The process cannot access the file because it is being used by another process");
+
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", denied)).isTrue();
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", sharing)).isTrue();
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
+        new java.nio.file.FileSystemException("x", null, "No space left"))).isFalse();
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
+        new java.io.IOException("x"))).isFalse();
+    assertThat(FileStateBackend.isTransientRenameFailure("Linux", denied)).isFalse();
+  }
+
+  @Test
+  void fingerprintIsRequiredByTheConfiguration() {
+    OfflineConfig.Builder builder = OfflineConfig.builder().accountId(ACCOUNT).productId(PRODUCT)
+        .licenseKey(Fixture.KEY).trustedKeys(sh.tamga.sdk.testing.TestKeySets.active(
+            TestSigningKey.generate())).state(new MemoryStateBackend());
+
+    assertThatThrownBy(builder::build).isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("fingerprint");
+  }
 }

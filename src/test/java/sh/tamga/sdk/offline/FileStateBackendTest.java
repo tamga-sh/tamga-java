@@ -427,6 +427,21 @@ class FileStateBackendTest {
   }
 
   @Test
+  void unreadableStateFileIsBackendErrorNotCorruption() throws IOException {
+    assumeTrue(POSIX);
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    backend.store(new byte[] {1});
+    Files.setPosixFilePermissions(backend.path(), perms("---------"));
+    assumeTrue(!Files.isReadable(backend.path()), "running as a user who can read anything");
+    try {
+      assertThatThrownBy(backend::load).isInstanceOf(IOException.class)
+          .isNotInstanceOf(StateBackend.CorruptStateException.class);
+    } finally {
+      Files.setPosixFilePermissions(backend.path(), perms("rw-------"));
+    }
+  }
+
+  @Test
   void theTempSweepLeavesForeignAndRecentFilesAlone() throws IOException {
     Path foreign = Files.write(dir.resolve("notes.txt"), new byte[] {1});
     final Path recent = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "abc"

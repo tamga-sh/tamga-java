@@ -63,7 +63,7 @@ class FileStateBackendLockTest {
   }
 
   @Test
-  void anOverlappingLockExceptionHonoursTheDeadlineToo() throws IOException {
+  void overlappingLockExceptionHonoursTheDeadlineToo() throws IOException {
     AtomicInteger attempts = new AtomicInteger();
     FileStateBackend backend = backend(channel -> {
       attempts.incrementAndGet();
@@ -207,5 +207,50 @@ class FileStateBackendLockTest {
     FileStateBackend second = backend(FileChannel::tryLock);
 
     assertThat(second.exclusive(() -> "ok")).isEqualTo("ok");
+  }
+
+  @Test
+  void interruptionWhileWaitingForAnotherThreadInTheProcessFailsWithAnInterruptedError()
+      throws Exception {
+    FileStateBackend holder = backend(FileChannel::tryLock);
+    FileStateBackend waiter = FileStateBackend.withLockSettings(dir, GENEROUS_BOUND_MILLIS,
+        POLL_MILLIS, FileChannel::tryLock);
+    CountDownLatch inside = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread holding = new Thread(() -> {
+      try {
+        holder.exclusive(() -> {
+          inside.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return null;
+        });
+      } catch (IOException e) {
+        Thread.currentThread().interrupt();
+      }
+    });
+    holding.start();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread waiting = new Thread(() -> {
+      try {
+        waiter.exclusive(() -> "never");
+      } catch (IOException | RuntimeException e) {
+        failure.set(e);
+      }
+    });
+    try {
+      assertThat(inside.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      waiting.start();
+      waiting.interrupt();
+      waiting.join(GENEROUS_BOUND_MILLIS);
+    } finally {
+      release.countDown();
+      holding.join();
+    }
+
+    assertThat(failure.get()).isInstanceOf(InterruptedIOException.class);
   }
 }

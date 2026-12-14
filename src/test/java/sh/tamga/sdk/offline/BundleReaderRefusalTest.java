@@ -73,6 +73,20 @@ class BundleReaderRefusalTest {
     assertInvalid("x" + good);
     assertInvalid(good.replace("-----END TAMGA OFFLINE BUNDLE-----", ""));
     assertInvalid(good.replace("BEGIN TAMGA", "BEGIN OTHER"));
+    // Header and footer sharing their dashes: both ends match, but there is no body between.
+    assertInvalid("-----BEGIN TAMGA OFFLINE BUNDLE-----END TAMGA OFFLINE BUNDLE-----");
+  }
+
+  @Test
+  void everyKindOfAsciiWhitespaceAroundAndInsideTheBodyIsTolerated() {
+    String good = TestBundles.builder(signer).build();
+    String body = good.split("\n")[1];
+    String spread = "\f\t \r\n-----BEGIN TAMGA OFFLINE BUNDLE-----\r\n"
+        + body.substring(0, 10) + "\t" + body.substring(10, 20) + " \f" + body.substring(20)
+        + "\r\n-----END TAMGA OFFLINE BUNDLE-----\t\n\f";
+
+    assertThat(BundleReader.open(spread, TestKeySets.active(signer),
+        BundleReader.KeyUse.IMPORT).info.kind()).isEqualTo(RequestKind.ACTIVATE);
   }
 
   @Test
@@ -83,7 +97,7 @@ class BundleReaderRefusalTest {
     }
     assertInvalid(tooLong.toString());
     StringBuilder tooManyBytes = new StringBuilder();
-    for (int i = 0; i < 400_000; i++) {
+    for (int i = 0; i < 600_000; i++) {
       tooManyBytes.append((char) 0xe9);
     }
     assertInvalid(tooManyBytes.toString());
@@ -163,12 +177,14 @@ class BundleReaderRefusalTest {
     assertMutationRefused(p -> attributes(p).put("request_digest", upper));
     assertMutationRefused(p -> attributes(p).put("request_digest", "ab"));
     assertMutationRefused(p -> attributes(p).put("request_digest", "g".repeat(64)));
+    assertMutationRefused(p -> attributes(p).put("request_digest", "/".repeat(64)));
+    assertMutationRefused(p -> attributes(p).put("request_digest", ":".repeat(64)));
     assertMutationRefused(p -> attributes(p).put("account_id",
         "01936F3E-0000-7000-8000-00000000A001"));
   }
 
   @Test
-  void anArrayWhereAnObjectBelongsIsRefused() throws IOException {
+  void arrayWhereAnObjectBelongsIsRefused() throws IOException {
     ArrayNode array = JSON.createArrayNode();
     assertMutationRefused(p -> p.set("data", array));
     assertMutationRefused(p -> p.set("meta", array));

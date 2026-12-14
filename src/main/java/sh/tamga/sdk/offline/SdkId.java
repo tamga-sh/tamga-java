@@ -9,7 +9,10 @@ final class SdkId {
   }
 
   static String value() {
-    String version = TamgaClient.class.getPackage().getImplementationVersion();
+    return forVersion(TamgaClient.class.getPackage().getImplementationVersion());
+  }
+
+  static String forVersion(String version) {
     return "tamga-java/" + (version == null ? "dev" : version);
   }
 }

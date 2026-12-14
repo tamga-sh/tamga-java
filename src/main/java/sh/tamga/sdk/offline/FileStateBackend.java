@@ -174,8 +174,12 @@ public final class FileStateBackend implements StateBackend {
   }
 
   private static boolean isAndroid() {
-    return "The Android Project".equals(System.getProperty("java.vendor"))
-        || System.getProperty("java.runtime.name", "").contains("Android");
+    return isAndroid(System.getProperty("java.vendor"),
+        System.getProperty("java.runtime.name", ""));
+  }
+
+  static boolean isAndroid(String vendor, String runtimeName) {
+    return "The Android Project".equals(vendor) || runtimeName.contains("Android");
   }
 
   private static String nonEmpty(String value) {
@@ -391,8 +395,7 @@ public final class FileStateBackend implements StateBackend {
   static void sweepStaleTempFiles(Path directory, long nowMillis) {
     try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
       for (Path entry : entries) {
-        Path fileName = entry.getFileName();
-        String name = fileName == null ? "" : fileName.toString();
+        String name = entry.toFile().getName();
         if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) {
           continue;
         }
@@ -444,7 +447,11 @@ public final class FileStateBackend implements StateBackend {
    * denied or a sharing violation for a moment. Nowhere else is a rename failure transient.
    */
   static boolean isTransientRenameFailure(IOException failure) {
-    if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+    return isTransientRenameFailure(System.getProperty("os.name", ""), failure);
+  }
+
+  static boolean isTransientRenameFailure(String osName, IOException failure) {
+    if (!osName.toLowerCase(Locale.ROOT).startsWith("windows")) {
       return false;
     }
     return failure instanceof AccessDeniedException

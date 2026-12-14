@@ -507,7 +507,7 @@ public final class OfflineActivator {
 
   /** Defence in depth: an installed bundle that was handed back is refused even if restored. */
   private static void requireNotRevoked(StateRecord record) {
-    if (record.installed != null && record.tombstones.contains(record.installed.jti)) {
+    if (record.tombstones.contains(record.installed.jti)) {
       throw OfflineException.of(OfflineException.Code.BUNDLE_REVOKED);
     }
   }
