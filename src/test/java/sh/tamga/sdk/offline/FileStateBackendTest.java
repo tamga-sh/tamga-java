@@ -390,8 +390,8 @@ class FileStateBackendTest {
     env.put("HOME", home);
     env.put("XDG_DATA_HOME", xdg);
     env.put("LOCALAPPDATA", local);
-    String acc = "acc";
-    String prod = "prod";
+    String acc = Fixture.ACCOUNT;
+    String prod = Fixture.PRODUCT;
 
     assertThat(FileStateBackend.defaultDirectory(acc, prod, env::get, "Linux", "", false))
         .contains(Paths.get(xdg, "tamga", acc, prod));
@@ -463,19 +463,23 @@ class FileStateBackendTest {
     java.util.Map<String, String> none = new java.util.HashMap<>();
     final String userHome = dir.resolve("users-x").toString();
 
-    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Mac OS X", userHome,
-        false)).contains(Paths.get(userHome, "Library", "Application Support", "tamga", "a",
-        "p"));
-    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Darwin", userHome,
+    assertThat(FileStateBackend.defaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT,
+        none::get, "Mac OS X", userHome, false)).contains(Paths.get(userHome, "Library",
+        "Application Support", "tamga", Fixture.ACCOUNT, Fixture.PRODUCT));
+    assertThat(FileStateBackend.defaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT,
+        none::get, "Darwin", userHome,
         false)).isPresent();
-    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Mac OS X", "", false))
+    assertThat(FileStateBackend.defaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT,
+        none::get, "Mac OS X", "", false))
         .isEmpty();
   }
 
   @Test
   void theDefaultDirectoryEntryPointsAgreeWithEachOther() {
-    Optional<Path> directory = FileStateBackend.defaultDirectory("a", "p");
-    Optional<FileStateBackend> backend = FileStateBackend.withDefaultDirectory("a", "p");
+    Optional<Path> directory =
+        FileStateBackend.defaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT);
+    Optional<FileStateBackend> backend =
+        FileStateBackend.withDefaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT);
 
     assertThat(backend.isPresent()).isEqualTo(directory.isPresent());
     directory.ifPresent(d -> assertThat(backend.get().path().getParent()).isEqualTo(d));

@@ -3,11 +3,11 @@ package sh.tamga.sdk.offline;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.channels.SeekableByteChannel;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
@@ -55,6 +55,14 @@ import java.util.function.Predicate;
  * overwrite each other's update. The lock is advisory: it protects against other users of this
  * backend, not against a process that ignores it. On a network file system whose locks are
  * unreliable, run one activator per (account, product) per device.
+ *
+ * <p><b>Who can reach the files:</b> the files are created owner-only on POSIX, and on Windows
+ * they inherit the directory's access control list; there is no owner or mode check on a file
+ * that already exists, so keep the directory private to the application's user. Another user who
+ * can write the directory can hold the lock (the writers then fail after the wait) or swap a file
+ * for a FIFO: Java cannot open a file without blocking, so a FIFO placed at the state path in the
+ * instant between the check and the open can stall the read. The sealed record itself stays
+ * authenticated whatever the directory holds.
  *
  * <p><b>Android and iOS:</b> there is no default directory. Pass one, for example {@code
  * Context.getNoBackupFilesDir()}, so the record is not backed up and restored onto another device.
@@ -133,6 +141,8 @@ public final class FileStateBackend implements StateBackend {
    *
    * @return the directory, or empty on Android (the application must pass one) and when the
    *     environment names no home directory.
+   * @throws IllegalArgumentException when an id is not a lower-case UUID: the ids become path
+   *     segments, so anything else could climb out of the directory.
    */
   public static Optional<Path> defaultDirectory(String accountId, String productId) {
     return defaultDirectory(accountId, productId, System::getenv,
@@ -141,6 +151,12 @@ public final class FileStateBackend implements StateBackend {
 
   static Optional<Path> defaultDirectory(String accountId, String productId,
       Function<String, String> environment, String osName, String userHome, boolean android) {
+    if (!Ids.isCanonical(accountId)) {
+      throw new IllegalArgumentException("accountId must be a lower-case UUID");
+    }
+    if (!Ids.isCanonical(productId)) {
+      throw new IllegalArgumentException("productId must be a lower-case UUID");
+    }
     if (android) {
       return Optional.empty();
     }
@@ -237,10 +253,25 @@ public final class FileStateBackend implements StateBackend {
     }
   }
 
-  private byte[] readCapped(SeekableByteChannel channel) throws IOException {
-    ByteBuffer buffer = ByteBuffer.allocate(MAX_STATE_BYTES + 1);
-    while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
-      // keep reading until the cap or the end of the file
+  /** Reads to the end of the file, never past the cap; sized from the file, not from the cap. */
+  byte[] readCapped(SeekableByteChannel channel) throws IOException {
+    int capacity = (int) Math.min(channel.size(), MAX_STATE_BYTES) + 1;
+    ByteBuffer buffer = ByteBuffer.allocate(capacity);
+    while (true) {
+      if (!buffer.hasRemaining()) {
+        if (buffer.capacity() > MAX_STATE_BYTES) {
+          break;
+        }
+        // Grew since it was measured (a writer appending in place): make room and go on.
+        ByteBuffer larger = ByteBuffer.allocate(
+            (int) Math.min(2L * buffer.capacity(), MAX_STATE_BYTES + 1L));
+        buffer.flip();
+        larger.put(buffer);
+        buffer = larger;
+      }
+      if (channel.read(buffer) < 0) {
+        break;
+      }
     }
     if (buffer.position() > MAX_STATE_BYTES) {
       throw new CorruptStateException(path + ": the state file is larger than 2 MiB");
@@ -292,7 +323,7 @@ public final class FileStateBackend implements StateBackend {
   @Override
   public <T> T exclusive(Critical<T> action) throws IOException {
     final long deadline = System.nanoTime() + lockWaitNanos;
-    ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockPath, key -> new ReentrantLock());
+    ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockKey(), key -> new ReentrantLock());
     if (!acquireJvmLock(jvmLock, deadline)) {
       throw lockTimeout();
     }
@@ -301,15 +332,47 @@ public final class FileStateBackend implements StateBackend {
         return action.run();
       }
       Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
-      requireRegularOrAbsent(lockPath);
+      BasicFileAttributes before = requireRegularOrAbsent(lockPath);
+      // Read and write, so that a FIFO swapped in after the check above opens without waiting
+      // for a peer (on Linux) and is caught by the re-check, instead of hanging this thread.
       try (FileChannel channel = FileChannel.open(lockPath,
           new HashSet<OpenOption>(Arrays.asList(StandardOpenOption.CREATE,
-              StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)), FILE_ATTRIBUTES);
-          FileLock fileLock = lockUntil(channel, deadline)) {
-        return action.run();
+              StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)),
+          FILE_ATTRIBUTES)) {
+        requireStillRegular(lockPath, before);
+        try (FileLock fileLock = lockUntil(channel, deadline)) {
+          return action.run();
+        }
       }
     } finally {
       jvmLock.unlock();
+    }
+  }
+
+  /**
+   * The in-JVM lock's key: the lock file's path with the directory resolved through every link
+   * (as far as it exists), so two spellings of one directory share one lock instead of one
+   * blocking the other as a foreign holder.
+   */
+  private Path lockKey() {
+    Path existing = directory;
+    Path rest = null;
+    while (existing != null && !Files.exists(existing)) {
+      Path name = existing.getFileName();
+      if (name == null) {
+        return lockPath;
+      }
+      rest = rest == null ? name : name.resolve(rest);
+      existing = existing.getParent();
+    }
+    if (existing == null) {
+      return lockPath;
+    }
+    try {
+      Path real = existing.toRealPath();
+      return (rest == null ? real : real.resolve(rest)).resolve(LOCK_NAME);
+    } catch (IOException e) {
+      return lockPath;
     }
   }
 
@@ -330,6 +393,8 @@ public final class FileStateBackend implements StateBackend {
       } catch (OverlappingFileLockException e) {
         // Another channel of this JVM holds it: just as busy as a lock held by another process.
         lock = null;
+      } catch (ClosedByInterruptException e) {
+        throw interrupted(e);
       } catch (IOException e) {
         throw new IOException("This filesystem cannot lock " + lockPath
             + "; refusing to touch the offline state unlocked.", e);
@@ -353,7 +418,7 @@ public final class FileStateBackend implements StateBackend {
         + "; another process or thread holds it.");
   }
 
-  private InterruptedIOException interrupted(InterruptedException cause) {
+  private InterruptedIOException interrupted(Exception cause) {
     Thread.currentThread().interrupt();
     InterruptedIOException failure = new InterruptedIOException(
         "Interrupted while waiting for the offline state lock " + lockPath);
@@ -361,17 +426,33 @@ public final class FileStateBackend implements StateBackend {
     return failure;
   }
 
-  /** The lock file must be a regular file; a link or a directory there is never followed. */
-  private static void requireRegularOrAbsent(Path lock) throws IOException {
+  /**
+   * The lock file must be a regular file; a link or a directory there is never followed.
+   *
+   * @return its attributes, or {@code null} when it does not exist yet
+   */
+  private static BasicFileAttributes requireRegularOrAbsent(Path lock) throws IOException {
     BasicFileAttributes attributes;
     try {
       attributes = Files.readAttributes(lock, BasicFileAttributes.class,
           LinkOption.NOFOLLOW_LINKS);
     } catch (NoSuchFileException e) {
-      return;
+      return null;
     }
     if (!attributes.isRegularFile()) {
       throw new IOException("The offline state lock path is not a regular file: " + lock);
+    }
+    return attributes;
+  }
+
+  /** After the open: still a regular file, the very one inspected before when that is known. */
+  static void requireStillRegular(Path lock, BasicFileAttributes before)
+      throws IOException {
+    BasicFileAttributes now = requireRegularOrAbsent(lock);
+    boolean swapped = now == null || (before != null && before.fileKey() != null
+        && !before.fileKey().equals(now.fileKey()));
+    if (swapped) {
+      throw new IOException("The offline state lock path changed while it was opened: " + lock);
     }
   }
 
@@ -395,7 +476,8 @@ public final class FileStateBackend implements StateBackend {
   static void sweepStaleTempFiles(Path directory, long nowMillis) {
     try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
       for (Path entry : entries) {
-        String name = entry.toFile().getName();
+        Path fileName = entry.getFileName();
+        String name = fileName == null ? "" : fileName.toString();
         if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) {
           continue;
         }
@@ -443,8 +525,10 @@ public final class FileStateBackend implements StateBackend {
   }
 
   /**
-   * On Windows a rename onto a file an antivirus scanner or an indexer has open fails with access
-   * denied or a sharing violation for a moment. Nowhere else is a rename failure transient.
+   * On Windows a rename onto a file an antivirus scanner or an indexer has open fails for a moment
+   * with access denied or a sharing violation, whose message is in the system language, so any
+   * file-system failure there is retried (bounded) except a vanished temp file. Nowhere else is a
+   * rename failure transient.
    */
   static boolean isTransientRenameFailure(IOException failure) {
     return isTransientRenameFailure(System.getProperty("os.name", ""), failure);
@@ -454,10 +538,7 @@ public final class FileStateBackend implements StateBackend {
     if (!osName.toLowerCase(Locale.ROOT).startsWith("windows")) {
       return false;
     }
-    return failure instanceof AccessDeniedException
-        || (failure instanceof FileSystemException
-        && String.valueOf(((FileSystemException) failure).getReason())
-        .contains("being used by another process"));
+    return failure instanceof FileSystemException && !(failure instanceof NoSuchFileException);
   }
 
   private static void syncDirectory(Path directory) {

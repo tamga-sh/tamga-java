@@ -1,0 +1,210 @@
+package sh.tamga.sdk.offline;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Review round 1: transient renames, ids in paths, lock keys and interrupt reporting. */
+class FileStateBackendHardeningTest {
+
+  @TempDir
+  Path dir;
+
+  @Test
+  void windowsRetriesAnyRenameFailureWhateverLanguageItsReasonIsWrittenIn() {
+    FileSystemException german = new FileSystemException("a", "b",
+        "Der Prozess kann nicht auf die Datei zugreifen");
+
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", german)).isTrue();
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
+        new FileSystemException("a", "b", null))).isTrue();
+  }
+
+  @Test
+  void missingTempFileIsNeverRetriedAndNeitherIsAnythingOffWindows() {
+    FileSystemException failure = new FileSystemException("a", "b", "busy");
+
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11",
+        new NoSuchFileException("a"))).isFalse();
+    assertThat(FileStateBackend.isTransientRenameFailure("Windows 11", new IOException("x")))
+        .isFalse();
+    assertThat(FileStateBackend.isTransientRenameFailure("Linux", failure)).isFalse();
+  }
+
+  @Test
+  void defaultDirectoryRefusesIdsThatAreNotCanonicalUuids() {
+    assertThatThrownBy(() -> FileStateBackend.defaultDirectory("../../etc", Fixture.PRODUCT))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("accountId");
+    assertThatThrownBy(() -> FileStateBackend.defaultDirectory(Fixture.ACCOUNT, "a/b"))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("productId");
+    assertThatThrownBy(() -> FileStateBackend.defaultDirectory(null, Fixture.PRODUCT))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> FileStateBackend.withDefaultDirectory(Fixture.ACCOUNT, ".."))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void twoSpellingsOfOneDirectoryShareOneLock() throws IOException {
+    Path real = Files.createDirectory(dir.resolve("real"));
+    Path link = dir.resolve("link");
+    try {
+      Files.createSymbolicLink(link, real);
+    } catch (UnsupportedOperationException | IOException e) {
+      assumeTrue(false, "symbolic links are not available");
+    }
+    FileStateBackend viaReal = FileStateBackend.withLockSettings(real, 300, 10,
+        java.nio.channels.FileChannel::tryLock);
+    FileStateBackend viaLink = FileStateBackend.withLockSettings(link, 300, 10,
+        java.nio.channels.FileChannel::tryLock);
+    AtomicBoolean ranNested = new AtomicBoolean();
+
+    viaReal.exclusive(() -> {
+      try {
+        return viaLink.exclusive(() -> ranNested.getAndSet(true));
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      }
+    });
+
+    assertThat(ranNested).isTrue();
+  }
+
+  @Test
+  void interruptWhileLockingIsReportedAsInterruptNotFilesystemFault()
+      throws IOException {
+    FileStateBackend backend = FileStateBackend.withLockSettings(dir, 300, 10, channel -> {
+      throw new ClosedByInterruptException();
+    });
+
+    try {
+      assertThatThrownBy(() -> backend.exclusive(() -> null))
+          .isInstanceOf(InterruptedIOException.class)
+          .hasMessageContaining("Interrupted")
+          .hasMessageNotContaining("cannot lock");
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void stateFileLoadsWhateverItsSizeUpToTheCap() throws IOException {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    for (int size : new int[] {0, 1, 4096, 4097, 300_000}) {
+      byte[] bytes = new byte[size];
+      java.util.Arrays.fill(bytes, (byte) 7);
+      Files.write(backend.path(), bytes);
+
+      assertThat(backend.load()).isEqualTo(bytes);
+    }
+  }
+
+  @Test
+  void lockFileSwappedForAnotherOrRemovedAfterTheInspectionIsRefused() throws IOException {
+    Path lock = Files.createFile(dir.resolve("lock-a"));
+    java.nio.file.attribute.BasicFileAttributes before = Files.readAttributes(lock,
+        java.nio.file.attribute.BasicFileAttributes.class);
+    FileStateBackend.requireStillRegular(lock, before);
+    FileStateBackend.requireStillRegular(lock, null);
+    Path other = Files.createFile(dir.resolve("lock-b"));
+    java.nio.file.attribute.BasicFileAttributes otherAttributes = Files.readAttributes(other,
+        java.nio.file.attribute.BasicFileAttributes.class);
+    assumeTrue(before.fileKey() != null, "the file system has no file keys");
+
+    assertThatThrownBy(() -> FileStateBackend.requireStillRegular(lock, otherAttributes))
+        .isInstanceOf(IOException.class).hasMessageContaining("changed");
+    Files.delete(lock);
+    assertThatThrownBy(() -> FileStateBackend.requireStillRegular(lock, before))
+        .isInstanceOf(IOException.class).hasMessageContaining("changed");
+    Files.createDirectory(lock);
+    assertThatThrownBy(() -> FileStateBackend.requireStillRegular(lock, before))
+        .isInstanceOf(IOException.class).hasMessageContaining("not a regular file");
+  }
+
+  /** A channel that reports a size smaller than what it then delivers, as a growing file does. */
+  private static final class UnderReporting implements java.nio.channels.SeekableByteChannel {
+    private final byte[] content;
+    private final long reported;
+    private int position;
+
+    UnderReporting(byte[] content, long reported) {
+      this.content = content;
+      this.reported = reported;
+    }
+
+    @Override
+    public int read(java.nio.ByteBuffer target) {
+      if (position >= content.length) {
+        return -1;
+      }
+      int count = Math.min(target.remaining(), content.length - position);
+      target.put(content, position, count);
+      position += count;
+      return count;
+    }
+
+    @Override
+    public long size() {
+      return reported;
+    }
+
+    @Override
+    public int write(java.nio.ByteBuffer source) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long position() {
+      return position;
+    }
+
+    @Override
+    public java.nio.channels.SeekableByteChannel position(long newPosition) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public java.nio.channels.SeekableByteChannel truncate(long size) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean isOpen() {
+      return true;
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
+  }
+
+  @Test
+  void fileThatGrewAfterItWasMeasuredIsStillReadWhole() throws IOException {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    byte[] content = new byte[100_000];
+    java.util.Arrays.fill(content, (byte) 9);
+
+    assertThat(backend.readCapped(new UnderReporting(content, 10))).isEqualTo(content);
+  }
+
+  @Test
+  void fileThatGrewPastTheCapIsCorruptNotTruncated() {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    byte[] content = new byte[FileStateBackend.MAX_STATE_BYTES + 5];
+
+    assertThatThrownBy(() -> backend.readCapped(new UnderReporting(content, 10)))
+        .isInstanceOf(StateBackend.CorruptStateException.class);
+  }
+}

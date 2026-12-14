@@ -45,7 +45,7 @@ public interface StateBackend {
    * user of the same state, in this process and in others. The activator runs every
    * read-modify-write of the record inside it, so two writers cannot overwrite each other's
    * update. The activator never calls {@code exclusive} again from inside an action, so the lock
- * need not be re-entrant.
+   * need not be re-entrant.
    *
    * <p>The default runs the action without a lock: right for a backend whose own storage
    * serialises writers, wrong for one shared between processes without any locking.
