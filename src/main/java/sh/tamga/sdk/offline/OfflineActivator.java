@@ -405,7 +405,8 @@ public final class OfflineActivator {
     }
     StateRecord.Installed installed = record.installed;
     if (installed == null) {
-      return lastReceipt(withFreshReceipts(record, now));
+      // Already under the lock: refresh the record in hand, never take the lock again.
+      return lastReceipt(refreshedUnderLock(record, now));
     }
     if (record.receipts.size() >= MAX_OUTSTANDING_RECEIPTS) {
       throw OfflineException.of(OfflineException.Code.RECEIPT_LIMIT);
@@ -567,12 +568,7 @@ public final class OfflineActivator {
     try {
       StateRecord saved = exclusive(() -> {
         StateRecord fresh = load();
-        if (fresh == null) {
-          return null;
-        }
-        refreshStaleReceipts(fresh, Math.max(systemNow, fresh.highWater));
-        save(fresh);
-        return fresh;
+        return fresh == null ? null : refreshedUnderLock(fresh, systemNow);
       });
       if (saved != null) {
         return saved;
@@ -583,6 +579,23 @@ public final class OfflineActivator {
       }
     }
     refreshStaleReceipts(record, Math.max(systemNow, record.highWater));
+    return record;
+  }
+
+  /**
+   * Re-makes the stale receipts of a record loaded under the lock and persists them; a write that
+   * fails leaves the re-made receipts in memory only.
+   */
+  private StateRecord refreshedUnderLock(StateRecord record, long systemNow) {
+    if (refreshStaleReceipts(record, Math.max(systemNow, record.highWater))) {
+      try {
+        save(record);
+      } catch (OfflineException e) {
+        if (e.code() != OfflineException.Code.STATE_BACKEND) {
+          throw e;
+        }
+      }
+    }
     return record;
   }
 

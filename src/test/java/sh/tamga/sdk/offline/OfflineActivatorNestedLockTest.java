@@ -16,10 +16,15 @@ class OfflineActivatorNestedLockTest {
   private static final long EIGHT_DAYS = 8L * 24 * 60 * 60;
   private static final Duration BOUND = Duration.ofSeconds(2);
 
-  /** A real file backend whose lock sections first run a hook while the lock is held. */
+  /**
+   * A real file backend whose lock sections first run a hook while the lock is held. It is also
+   * non-reentrant for the calling thread, as the {@link StateBackend} contract allows: a nested
+   * section is a failure, not a stall.
+   */
   private static final class InsideLockHook implements StateBackend {
     private final FileStateBackend inner;
     private Runnable hook;
+    private final ThreadLocal<Boolean> inside = new ThreadLocal<>();
 
     InsideLockHook(FileStateBackend inner) {
       this.inner = inner;
@@ -37,13 +42,21 @@ class OfflineActivatorNestedLockTest {
 
     @Override
     public <T> T exclusive(Critical<T> action) throws IOException {
+      if (inside.get() != null) {
+        throw new IllegalStateException("exclusive() entered again by the thread holding it");
+      }
       return inner.exclusive(() -> {
-        Runnable once = hook;
-        hook = null;
-        if (once != null) {
-          once.run();
+        inside.set(Boolean.TRUE);
+        try {
+          Runnable once = hook;
+          hook = null;
+          if (once != null) {
+            once.run();
+          }
+          return action.run();
+        } finally {
+          inside.remove();
         }
-        return action.run();
       });
     }
   }

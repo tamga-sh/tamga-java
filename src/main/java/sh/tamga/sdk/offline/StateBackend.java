@@ -11,7 +11,9 @@ import java.io.IOException;
  * #store} must be atomic: after a crash {@link #load} returns the old record or the new one, never
  * a mixture.
  *
- * <p>Implementations are called with the activator's lock held, one call at a time.
+ * <p>{@link #load} may run while another thread or process is inside {@link #store} (a read
+ * outside {@link #exclusive} never waits for a writer), so it must return a whole record, the old
+ * one or the new one. Writes are made inside {@link #exclusive}.
  */
 public interface StateBackend {
 
@@ -42,7 +44,8 @@ public interface StateBackend {
    * Runs {@code action} holding an exclusive lock on this backend's state, shared with every other
    * user of the same state, in this process and in others. The activator runs every
    * read-modify-write of the record inside it, so two writers cannot overwrite each other's
-   * update. The lock must be re-entrant for the calling thread.
+   * update. The activator never calls {@code exclusive} again from inside an action, so the lock
+ * need not be re-entrant.
    *
    * <p>The default runs the action without a lock: right for a backend whose own storage
    * serialises writers, wrong for one shared between processes without any locking.
