@@ -1,0 +1,132 @@
+package sh.tamga.sdk.offline;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.Arrays;
+import java.util.Base64;
+import org.junit.jupiter.api.Test;
+import sh.tamga.sdk.checkout.SigningKeySet;
+import sh.tamga.sdk.testing.TestSigningKey;
+
+class OfflineActivatorHardeningTest {
+
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  private static OfflineException.Code codeOf(Throwable failure) {
+    assertThat(failure).isInstanceOf(OfflineException.class);
+    return ((OfflineException) failure).code();
+  }
+
+  @Test
+  void tombstonedBundleInstalledAgainIsRefusedOnEveryRead() {
+    Fixture fx = new Fixture();
+    fx.install();
+    StateRecord record = fx.sealer().open(fx.state.snapshot());
+    record.tombstone(record.installed.jti);
+    fx.state.set(fx.sealer().seal(record));
+
+    assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_REVOKED));
+    assertThatThrownBy(() -> fx.activator.status()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_REVOKED));
+  }
+
+  @Test
+  void verifyInstalledNeverWritesBackRecordLoadedBeforeItsVerification() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    OfflineActivator other = new OfflineActivator(fx.config(backend,
+        sh.tamga.sdk.testing.TestKeySets.active(fx.signer)).build());
+    fx.install();
+    final String jti = fx.activator.verifyInstalled().bundle().jti();
+    fx.clock.addAndGet(120);
+    // Another process hands the seat back after verifyInstalled read the record and before it
+    // takes the lock to persist the high-water mark.
+    backend.beforeNextExclusive = other::createDeactivationReceipt;
+
+    fx.activator.verifyInstalled();
+
+    StateRecord stored = fx.sealer().open(backend.inner.snapshot());
+    assertThat(stored.installed).isNull();
+    assertThat(stored.tombstones).containsExactly(jti);
+    assertThat(stored.receipts).hasSize(1);
+    assertThat(stored.highWater).isEqualTo(Fixture.START + 120);
+    assertThat(other.receiptOutstanding()).isTrue();
+  }
+
+  @Test
+  void receiptDatedInTheFutureIsMadeFreshWhenShown() {
+    Fixture fx = new Fixture();
+    fx.install();
+    DeactivationReceipt first = fx.activator.createDeactivationReceipt();
+
+    fx.clock.set(Fixture.START - 300);
+    assertThat(fx.activator.pendingReceipts().get(0).request().text())
+        .isEqualTo(first.request().text());
+    fx.clock.set(Fixture.START - 301);
+
+    DeactivationReceipt fresh = fx.activator.pendingReceipts().get(0);
+
+    assertThat(fresh.jti()).isEqualTo(first.jti());
+    assertThat(fresh.createdAt()).isEqualTo(Fixture.START - 301);
+    assertThat(fresh.request().nonce()).isNotEqualTo(first.request().nonce());
+  }
+
+  private static String padded(String bundle, int padding) throws Exception {
+    String body = bundle.replace("-----BEGIN TAMGA OFFLINE BUNDLE-----", "")
+        .replace("-----END TAMGA OFFLINE BUNDLE-----", "").replaceAll("\\s", "");
+    ObjectNode envelope = (ObjectNode) JSON.readTree(Base64.getDecoder().decode(body));
+    envelope.put("padding", new String(new char[padding]).replace('\0', 'x'));
+    String text = Base64.getEncoder().encodeToString(JSON.writeValueAsBytes(envelope));
+    StringBuilder wrapped = new StringBuilder("\n\n-----BEGIN TAMGA OFFLINE BUNDLE-----\r\n");
+    for (int i = 0; i < text.length(); i += 64) {
+      wrapped.append(text, i, Math.min(text.length(), i + 64)).append("\r\n");
+    }
+    return wrapped.append("-----END TAMGA OFFLINE BUNDLE-----\n\n   ").toString();
+  }
+
+  @Test
+  void theInstalledBundleIsStoredCanonicallyWithoutUnsignedPadding() throws Exception {
+    Fixture fx = new Fixture();
+    OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+    String raw = padded(fx.bundleFor(request).build(), 600_000);
+
+    fx.activator.importBundle(raw);
+
+    String stored = fx.sealer().open(fx.state.snapshot()).installed.bundle;
+    assertThat(raw.length()).isGreaterThan(600_000);
+    assertThat(stored.length()).isLessThan(60_000);
+    assertThat(stored).startsWith("-----BEGIN TAMGA OFFLINE BUNDLE-----\n")
+        .endsWith("-----END TAMGA OFFLINE BUNDLE-----\n");
+    String body = stored.replace("-----BEGIN TAMGA OFFLINE BUNDLE-----", "")
+        .replace("-----END TAMGA OFFLINE BUNDLE-----", "").trim();
+    JsonNode envelope = JSON.readTree(Base64.getDecoder().decode(body));
+    assertThat(envelope.fieldNames()).toIterable().containsExactlyInAnyOrder("enc", "sig", "alg");
+    assertThat(fx.state.snapshot().length).isLessThan(120_000);
+    assertThat(fx.activator.verifyInstalled().bundle().jti()).isNotEmpty();
+  }
+
+  @Test
+  void retiredKeysConfiguredThroughThePublicConstructorVerifyButDoNotImport() {
+    Fixture fx = new Fixture();
+    fx.install();
+    TestSigningKey successor = TestSigningKey.generate();
+    SigningKeySet rotated = SigningKeySet.ofPublicKeys(
+        Arrays.asList(successor.publicKeyBase64()), Arrays.asList(fx.signer.publicKeyBase64()));
+    OfflineActivator after = new OfflineActivator(fx.config(fx.state, rotated).build());
+
+    assertThat(after.verifyInstalled().bundle().keyId()).isEqualTo(fx.signer.keyId());
+    OfflineRequest renewal = after.createRequest(RequestKind.RENEW);
+    String viaRetired = sh.tamga.sdk.testing.TestBundles.builder(fx.signer).answering(renewal)
+        .issuedAt(Fixture.START + 10).build();
+
+    fx.clock.addAndGet(10);
+    assertThatThrownBy(() -> after.importBundle(viaRetired)).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_INVALID));
+    assertThat(rotated.size()).isEqualTo(2);
+  }
+}

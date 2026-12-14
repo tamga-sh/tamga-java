@@ -134,6 +134,26 @@ public final class SigningKeySet {
         Collections.<String>emptyList());
   }
 
+  /**
+   * As {@link #ofPublicKeys(Collection)}, for an account that has rotated: {@code active} are the
+   * current signing keys and {@code retired} the ones rotated out, which still verify what they
+   * signed. An offline bundle is imported only if an active key signed it, and an installed one
+   * keeps verifying under a retired key.
+   */
+  public static SigningKeySet ofPublicKeys(Collection<String> active,
+      Collection<String> retired) {
+    List<Entry> entries = new ArrayList<>(ofPublicKeys(active).entries);
+    if (retired != null) {
+      for (String publicKey : retired) {
+        byte[] decoded = decodeOrThrow(publicKey);
+        String keyId = MlDsa87.keyId(decoded);
+        entries.add(new Entry(SigningKey.retiredMlDsa87(keyId, publicKey), decoded, keyId));
+      }
+    }
+    return new SigningKeySet(entries, Collections.<String>emptyList(),
+        Collections.<String>emptyList());
+  }
+
   /** As {@link #ofPublicKeys(Collection)}, for keys listed inline. */
   public static SigningKeySet ofPublicKeys(String... publicKeysBase64) {
     return ofPublicKeys(publicKeysBase64 == null ? Collections.<String>emptyList()
