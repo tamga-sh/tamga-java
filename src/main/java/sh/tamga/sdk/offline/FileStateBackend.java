@@ -1,0 +1,386 @@
+package sh.tamga.sdk.offline;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+/**
+ * Keeps the sealed record in one file, written atomically: a temp file in the same directory,
+ * {@code fsync}, then an atomic rename. On POSIX file systems the file is mode {@code 0600} and a
+ * directory this backend has to create is {@code 0700}; a directory that already exists keeps its
+ * owner's mode, so whoever passes a directory owns its permissions.
+ *
+ * <p>The state path is never followed through a symbolic link, and a directory or other
+ * non-regular entry there is neither read nor replaced nor deleted: {@link #load} reports it as
+ * corrupt state ({@code STATE_TAMPERED}) and {@link #store} fails with a message naming the path,
+ * so the owner removes it by hand. Reads are capped at 2 MiB. A temp file a crash left behind is
+ * never read, and the next write removes this backend's own temp files older than a minute.
+ *
+ * <p>The directory sync after the rename is best effort and never turns a landed write into an
+ * error. On Windows the rename is retried (5 times, 50 ms apart) while an antivirus scanner or an
+ * indexer holds the target.
+ *
+ * <p>Every read-modify-write the activator makes runs under an exclusive lock on a sibling file
+ * ({@value #LOCK_NAME}, owner-only, never deleted), so two processes of one application cannot
+ * overwrite each other's update. The lock is advisory: it protects against other users of this
+ * backend, not against a process that ignores it. On a network file system whose locks are
+ * unreliable, run one activator per (account, product) per device.
+ *
+ * <p><b>Android and iOS:</b> there is no default directory. Pass one, for example {@code
+ * Context.getNoBackupFilesDir()}, so the record is not backed up and restored onto another device.
+ */
+public final class FileStateBackend implements StateBackend {
+
+  static final String FILE_NAME = "offline-state-v1.bin";
+  static final String LOCK_NAME = "offline-state-v1.lock";
+  static final String TEMP_PREFIX = ".offline-state-v1.bin.";
+  static final String TEMP_SUFFIX = ".tmp";
+  /** A real record is a few kilobytes (it holds one bundle); this is generous. */
+  static final int MAX_STATE_BYTES = 2 * 1024 * 1024;
+  static final long STALE_TEMP_AGE_MILLIS = 60_000L;
+  static final int RENAME_ATTEMPTS = 5;
+  static final long RENAME_RETRY_DELAY_MILLIS = 50L;
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+  private static final boolean POSIX =
+      java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+  private static final FileAttribute<?>[] FILE_ATTRIBUTES = POSIX
+      ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(
+          PosixFilePermissions.fromString("rw-------"))}
+      : new FileAttribute<?>[0];
+  private static final FileAttribute<?>[] DIRECTORY_ATTRIBUTES = POSIX
+      ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(
+          PosixFilePermissions.fromString("rwx------"))}
+      : new FileAttribute<?>[0];
+
+  /** One in-JVM lock per state file: a {@link FileLock} is per JVM and refuses a second taker. */
+  private static final ConcurrentMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
+
+  private final Path directory;
+  private final Path path;
+  private final Path lockPath;
+
+  private FileStateBackend(Path directory) {
+    this.directory = directory.toAbsolutePath();
+    this.path = this.directory.resolve(FILE_NAME);
+    this.lockPath = this.directory.resolve(LOCK_NAME);
+  }
+
+  /**
+   * A backend keeping its file in {@code directory} (created on the first write). The directory is
+   * made absolute now, so a later change of the working directory cannot move the state.
+   */
+  public static FileStateBackend inDirectory(Path directory) {
+    return new FileStateBackend(directory);
+  }
+
+  /**
+   * The platform's default directory for (account, product): Linux {@code
+   * $XDG_DATA_HOME/tamga/<account>/<product>/} (fallback {@code ~/.local/share/...}), macOS {@code
+   * ~/Library/Application Support/tamga/...}, Windows {@code %LOCALAPPDATA%\tamga\...}.
+   *
+   * @return the directory, or empty on Android (the application must pass one) and when the
+   *     environment names no home directory.
+   */
+  public static Optional<Path> defaultDirectory(String accountId, String productId) {
+    return defaultDirectory(accountId, productId, System::getenv,
+        System.getProperty("os.name", ""), System.getProperty("user.home", ""), isAndroid());
+  }
+
+  static Optional<Path> defaultDirectory(String accountId, String productId,
+      Function<String, String> environment, String osName, String userHome, boolean android) {
+    if (android) {
+      return Optional.empty();
+    }
+    String lowerOs = osName.toLowerCase(Locale.ROOT);
+    Path base = null;
+    if (lowerOs.startsWith("windows")) {
+      String localAppData = nonEmpty(environment.apply("LOCALAPPDATA"));
+      base = localAppData == null ? null : Paths.get(localAppData);
+    } else if (lowerOs.startsWith("mac") || lowerOs.contains("darwin")) {
+      String home = nonEmpty(environment.apply("HOME"));
+      home = home != null ? home : nonEmpty(userHome);
+      base = home == null ? null : Paths.get(home, "Library", "Application Support");
+    } else {
+      String xdg = nonEmpty(environment.apply("XDG_DATA_HOME"));
+      if (xdg != null && Paths.get(xdg).isAbsolute()) {
+        base = Paths.get(xdg);
+      } else {
+        String home = nonEmpty(environment.apply("HOME"));
+        home = home != null ? home : nonEmpty(userHome);
+        base = home == null ? null : Paths.get(home, ".local", "share");
+      }
+    }
+    return Optional.ofNullable(base).map(dir -> dir.resolve("tamga").resolve(accountId)
+        .resolve(productId));
+  }
+
+  /** {@link #inDirectory} of {@link #defaultDirectory}, or empty when there is no default. */
+  public static Optional<FileStateBackend> withDefaultDirectory(String accountId,
+      String productId) {
+    return defaultDirectory(accountId, productId).map(FileStateBackend::inDirectory);
+  }
+
+  private static boolean isAndroid() {
+    return "The Android Project".equals(System.getProperty("java.vendor"))
+        || System.getProperty("java.runtime.name", "").contains("Android");
+  }
+
+  private static String nonEmpty(String value) {
+    return value == null || value.isEmpty() ? null : value;
+  }
+
+  /** The file this backend reads and writes. */
+  public Path path() {
+    return path;
+  }
+
+  /**
+   * Reads the file without following a symbolic link. A path that is a symbolic link, a
+   * directory, a FIFO or any other non-regular entry is refused before it is opened (so a FIFO
+   * cannot block the read, which Java cannot open non-blocking), the file is opened with
+   * no-follow semantics, and the size cap is enforced on the opened handle: its size and the
+   * capped read. Those cases and a file over 2 MiB are {@link CorruptStateException}s.
+   *
+   * <p>The earlier inspection is never compared with the handle: a file a concurrent {@link
+   * #store} legitimately replaced by rename between the two is a different file, not a tampered
+   * one, and the handle reads whichever file it opened, whole.
+   */
+  @Override
+  public byte[] load() throws IOException {
+    BasicFileAttributes inspected = attributesOrNull();
+    if (inspected != null && !inspected.isRegularFile()) {
+      throw new CorruptStateException(path + ": " + describe(inspected));
+    }
+    try (SeekableByteChannel channel = Files.newByteChannel(path, StandardOpenOption.READ,
+        LinkOption.NOFOLLOW_LINKS)) {
+      if (channel.size() > MAX_STATE_BYTES) {
+        throw new CorruptStateException(path + ": the state file is larger than 2 MiB");
+      }
+      return readCapped(channel);
+    } catch (NoSuchFileException e) {
+      return null;
+    } catch (CorruptStateException e) {
+      throw e;
+    } catch (IOException e) {
+      // O_NOFOLLOW reports a link swapped in after the inspection as an I/O error, and reading a
+      // directory swapped in fails: classify by what is at the path now.
+      BasicFileAttributes now = attributesOrNull();
+      if (now != null && !now.isRegularFile()) {
+        throw new CorruptStateException(path + ": " + describe(now));
+      }
+      throw e;
+    }
+  }
+
+  private BasicFileAttributes attributesOrNull() {
+    try {
+      return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  private byte[] readCapped(SeekableByteChannel channel) throws IOException {
+    ByteBuffer buffer = ByteBuffer.allocate(MAX_STATE_BYTES + 1);
+    while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
+      // keep reading until the cap or the end of the file
+    }
+    if (buffer.position() > MAX_STATE_BYTES) {
+      throw new CorruptStateException(path + ": the state file is larger than 2 MiB");
+    }
+    return Arrays.copyOf(buffer.array(), buffer.position());
+  }
+
+  /**
+   * Succeeds once the rename landed: the directory sync after it is best effort. A symbolic link
+   * at the path is replaced as a link, never followed, which is how a state recovery gets rid of
+   * one; a directory or any other non-regular entry is neither replaced nor deleted, and the
+   * failure names the path.
+   */
+  @Override
+  public void store(byte[] sealedRecord) throws IOException {
+    BasicFileAttributes existing = attributesOrNull();
+    if (existing != null && !existing.isRegularFile() && !existing.isSymbolicLink()) {
+      throw new IOException(path + ": " + describe(existing)
+          + "; the SDK never deletes it, remove it by hand and retry");
+    }
+    Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
+    sweepStaleTempFiles(directory, System.currentTimeMillis());
+    byte[] suffix = new byte[8];
+    RANDOM.nextBytes(suffix);
+    Path temp = directory.resolve(TEMP_PREFIX + RequestEncoder.hex(suffix) + TEMP_SUFFIX);
+    try {
+      writeSynced(temp, sealedRecord);
+      retryTransient(RENAME_ATTEMPTS, RENAME_RETRY_DELAY_MILLIS,
+          FileStateBackend::isTransientRenameFailure, () -> {
+            Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE);
+            return null;
+          });
+    } catch (IOException | RuntimeException e) {
+      deleteQuietly(temp);
+      throw e;
+    }
+    syncDirectory(directory);
+  }
+
+  /**
+   * Holds an in-process lock and an exclusive lock on a sibling lock file for the whole of {@code
+   * action}, so two writers, in this process or in others, serialise their read-modify-write. The
+   * lock file is created owner-only next to the state and is never deleted. Re-entrant.
+   */
+  @Override
+  public <T> T exclusive(Critical<T> action) throws IOException {
+    ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockPath, key -> new ReentrantLock());
+    jvmLock.lock();
+    try {
+      if (jvmLock.getHoldCount() > 1) {
+        return action.run();
+      }
+      Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
+      try (FileChannel channel = FileChannel.open(lockPath,
+          EnumSet.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), FILE_ATTRIBUTES);
+          FileLock fileLock = channel.lock()) {
+        return action.run();
+      }
+    } finally {
+      jvmLock.unlock();
+    }
+  }
+
+  private static void writeSynced(Path temp, byte[] bytes) throws IOException {
+    try (FileChannel channel = FileChannel.open(temp,
+        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+        FILE_ATTRIBUTES)) {
+      ByteBuffer buffer = ByteBuffer.wrap(bytes);
+      while (buffer.hasRemaining()) {
+        channel.write(buffer);
+      }
+      channel.force(true);
+    }
+  }
+
+  /**
+   * Removes this backend's temp files a crashed write left behind. Only files at least a minute
+   * old go, so a write another process of the same application is making right now is never
+   * pulled from under it. Best effort.
+   */
+  static void sweepStaleTempFiles(Path directory, long nowMillis) {
+    try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+      for (Path entry : entries) {
+        Path fileName = entry.getFileName();
+        String name = fileName == null ? "" : fileName.toString();
+        if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) {
+          continue;
+        }
+        BasicFileAttributes attributes = Files.readAttributes(entry, BasicFileAttributes.class,
+            LinkOption.NOFOLLOW_LINKS);
+        if (attributes.isRegularFile()
+            && nowMillis - attributes.lastModifiedTime().toMillis() >= STALE_TEMP_AGE_MILLIS) {
+          deleteQuietly(entry);
+        }
+      }
+    } catch (IOException | RuntimeException e) {
+      // Best effort: a sweep that cannot run never stops a write.
+      return;
+    }
+  }
+
+  /** An operation that may fail with an IOException. */
+  interface IoOperation<T> {
+    T run() throws IOException;
+  }
+
+  /**
+   * Runs {@code operation}, retrying up to {@code attempts} times in total while it fails with an
+   * error {@code isTransient} accepts.
+   */
+  static <T> T retryTransient(int attempts, long delayMillis, Predicate<IOException> isTransient,
+      IoOperation<T> operation) throws IOException {
+    int attempt = 1;
+    while (true) {
+      try {
+        return operation.run();
+      } catch (IOException e) {
+        if (attempt >= attempts || !isTransient.test(e)) {
+          throw e;
+        }
+        attempt++;
+        try {
+          Thread.sleep(delayMillis);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw e;
+        }
+      }
+    }
+  }
+
+  /**
+   * On Windows a rename onto a file an antivirus scanner or an indexer has open fails with access
+   * denied or a sharing violation for a moment. Nowhere else is a rename failure transient.
+   */
+  static boolean isTransientRenameFailure(IOException failure) {
+    if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+      return false;
+    }
+    return failure instanceof AccessDeniedException
+        || (failure instanceof FileSystemException
+        && String.valueOf(((FileSystemException) failure).getReason())
+        .contains("being used by another process"));
+  }
+
+  private static void syncDirectory(Path directory) {
+    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+      channel.force(true);
+    } catch (IOException | RuntimeException e) {
+      // Best effort by contract: this only makes the rename durable, never atomic, and a platform
+      // that cannot open a directory (Windows) has nothing to sync.
+      return;
+    }
+  }
+
+  private static void deleteQuietly(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException | RuntimeException e) {
+      // Best effort: the error worth reporting is the one that made the cleanup necessary.
+      return;
+    }
+  }
+
+  private static String describe(BasicFileAttributes attributes) {
+    if (attributes.isSymbolicLink()) {
+      return "the state path is a symbolic link";
+    }
+    if (attributes.isDirectory()) {
+      return "the state path is a directory";
+    }
+    return "the state path is not a regular file";
+  }
+}
