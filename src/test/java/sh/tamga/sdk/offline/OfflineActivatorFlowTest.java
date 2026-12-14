@@ -167,19 +167,54 @@ class OfflineActivatorFlowTest {
   }
 
   @Test
-  void identityMismatchesAreRefusedWithTheirOwnErrors() {
+  void fingerprintMismatchIsRefusedWithItsOwnError() {
     final Fixture fx = new Fixture();
     final OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
 
     assertThatThrownBy(() -> fx.activator.importBundle(
         fx.bundleFor(request).fingerprint("another-device").build()))
         .isInstanceOf(TamgaCheckoutException.FingerprintMismatchException.class);
+  }
+
+  @Test
+  void accountAndProductMismatchesAreOfflineBundleInvalid() {
+    final Fixture fx = new Fixture();
+    final OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+
     assertThatThrownBy(() -> fx.activator.importBundle(
         fx.bundleFor(request).productId("01936f3e-0000-7000-8000-00000000d999").build()))
-        .isInstanceOf(TamgaCheckoutException.ProductMismatchException.class);
+        .isInstanceOf(OfflineException.class)
+        .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_INVALID))
+        .satisfies(e -> assertThat(((OfflineException) e).errorCode())
+            .isEqualTo("OFFLINE_BUNDLE_INVALID"));
     assertThatThrownBy(() -> fx.activator.importBundle(
         fx.bundleFor(request).accountId("01936f3e-0000-7000-8000-00000000a999").build()))
         .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_INVALID));
+  }
+
+  @Test
+  void unknownKindWithAValidSignatureIsOfflineBundleInvalid() {
+    final Fixture fx = new Fixture();
+    final OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+    final String bundle = fx.bundleFor(request).build();
+    final String payload = new String(java.util.Base64.getDecoder().decode(
+        envelopeMember(bundle, "enc")), java.nio.charset.StandardCharsets.UTF_8)
+        .replace("\"kind\":\"activate\"", "\"kind\":\"teleport\"");
+
+    assertThat(payload).contains("teleport");
+    assertThatThrownBy(() -> fx.activator.importBundle(
+        TestBundles.signedPayload(fx.signer,
+            payload.getBytes(java.nio.charset.StandardCharsets.UTF_8))))
+        .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_INVALID));
+  }
+
+  private static String envelopeMember(String bundle, String name) {
+    try {
+      return sh.tamga.sdk.model.TamgaJsonMapper.strictReader().readTree(
+          java.util.Base64.getDecoder().decode(bundle.split("\n")[1])).get(name).asText();
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test

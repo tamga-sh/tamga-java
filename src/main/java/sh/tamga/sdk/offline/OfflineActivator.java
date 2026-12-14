@@ -123,8 +123,8 @@ public final class OfflineActivator {
    *
    * <p>The order is strict, and nothing of the bundle is decoded before its signature verified
    * against the compiled-in <em>active</em> keys: size, envelope and signature (every failure
-   * {@code OFFLINE_BUNDLE_INVALID}), then the payload's shape, account, product
-   * ({@code ProductMismatchException}) and fingerprint ({@code FingerprintMismatchException}),
+   * {@code OFFLINE_BUNDLE_INVALID}), then the payload's shape, account and product (a mismatch
+   * is {@code OFFLINE_BUNDLE_INVALID} too) and fingerprint ({@code FingerprintMismatchException}),
    * then the state: a handed-back bundle ({@code OFFLINE_BUNDLE_REVOKED}), the pending request
    * ({@code OFFLINE_NO_PENDING_REQUEST}, {@code OFFLINE_NONCE_MISMATCH}), an installed bundle
    * ({@code OFFLINE_ALREADY_INSTALLED}, {@code OFFLINE_BUNDLE_OUTDATED}), then the licence and
@@ -182,7 +182,7 @@ public final class OfflineActivator {
       }
       VerifiedOffline verified = verifyFiles(opened, trusted);
       if (systemNow >= saturatingAdd(record.highWater, PERSIST_INTERVAL_SECONDS)) {
-        raiseHighWater(systemNow);
+        raiseHighWater(systemNow, record.installed.jti);
       }
       return verified;
     }
@@ -363,9 +363,7 @@ public final class OfflineActivator {
       if (record.receipts.isEmpty()) {
         throw OfflineException.of(OfflineException.Code.STATE_MISSING);
       }
-      if (refreshStaleReceipts(record, now)) {
-        save(record);
-      }
+      reMintStaleReceipts(record, now);
       return receiptOf(record.receipts.get(record.receipts.size() - 1));
     }
     if (record.receipts.size() >= MAX_OUTSTANDING_RECEIPTS) {
@@ -391,9 +389,7 @@ public final class OfflineActivator {
     List<DeactivationReceipt> out = new ArrayList<>();
     StateRecord record = load();
     if (record != null) {
-      if (refreshStaleReceipts(record, now)) {
-        save(record);
-      }
+      reMintStaleReceipts(record, now);
       for (StateRecord.Receipt receipt : record.receipts) {
         out.add(receiptOf(receipt));
       }
@@ -436,12 +432,21 @@ public final class OfflineActivator {
   /**
    * Raises the high-water mark on a freshly loaded record. The record the verification read may be
    * out of date by now (another process deactivated, renewed or imported meanwhile), and writing
-   * it back would undo that: a lost update could bring a handed-back bundle back.
+   * it back would undo that: a lost update could bring a handed-back bundle back. For the same
+   * reason the fresh record must still hold the bundle that was just verified, else the call has
+   * nothing true to report; and a record that has vanished is never created from nothing.
    */
-  private void raiseHighWater(long systemNow) {
+  private void raiseHighWater(long systemNow, String verifiedJti) {
     exclusiveVoid(() -> {
       StateRecord fresh = load();
-      if (fresh != null && fresh.highWater < systemNow) {
+      if (fresh == null || fresh.installed == null
+          || !fresh.installed.jti.equals(verifiedJti)) {
+        boolean handedBack = fresh != null && fresh.tombstones.contains(verifiedJti);
+        throw OfflineException.of(handedBack ? OfflineException.Code.BUNDLE_REVOKED
+            : OfflineException.Code.STATE_MISSING);
+      }
+      requireNotRevoked(fresh);
+      if (fresh.highWater < systemNow) {
         fresh.highWater = systemNow;
         save(fresh);
       }
@@ -490,6 +495,25 @@ public final class OfflineActivator {
         SdkId.value()), config.pageBaseUrl());
   }
 
+  /**
+   * Re-mints the receipts that are too old or dated in the future, on the trusted time (never
+   * behind the high-water mark, and never refusing on a slipped clock: a receipt must stay
+   * showable). A persisted re-mint is kept for the whole window; a failed persist is not fatal,
+   * the re-minted receipt is shown anyway and the next call tries again.
+   */
+  private void reMintStaleReceipts(StateRecord record, long systemNow) {
+    if (!refreshStaleReceipts(record, Math.max(systemNow, record.highWater))) {
+      return;
+    }
+    try {
+      save(record);
+    } catch (OfflineException e) {
+      if (e.code() != OfflineException.Code.STATE_BACKEND) {
+        throw e;
+      }
+    }
+  }
+
   private boolean refreshStaleReceipts(StateRecord record, long now) {
     boolean changed = false;
     for (int i = 0; i < record.receipts.size(); i++) {
@@ -522,8 +546,7 @@ public final class OfflineActivator {
       throw OfflineException.bundleInvalid();
     }
     if (!opened.productId.equals(config.productId())) {
-      throw new TamgaCheckoutException.ProductMismatchException(config.productId(),
-          opened.productId);
+      throw OfflineException.bundleInvalid();
     }
     if (!constantTimeEquals(opened.fingerprint, config.fingerprint())) {
       throw new TamgaCheckoutException.FingerprintMismatchException();
