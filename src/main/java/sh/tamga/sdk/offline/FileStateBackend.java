@@ -91,7 +91,12 @@ public final class FileStateBackend implements StateBackend {
           PosixFilePermissions.fromString("rwx------"))}
       : new FileAttribute<?>[0];
 
-  /** One in-JVM lock per state file: a {@link FileLock} is per JVM and refuses a second taker. */
+  /**
+   * One in-JVM lock per state directory (keyed by its real path): a {@link FileLock} is per JVM
+   * and refuses a second taker. An entry is never removed, so the map holds one small lock per
+   * directory this process ever used; that is bounded by the (account, product) pairs of one
+   * application and is deliberately not reclaimed, which would race with a thread still waiting.
+   */
   private static final ConcurrentMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
   /** The longest a writer waits for the state lock before failing with a backend error. */
@@ -342,19 +347,23 @@ public final class FileStateBackend implements StateBackend {
    * is ever stale; the lock file is created owner-only, never followed through a link and never
    * deleted. Waiting is bounded by one monotonic deadline: past it, and wherever the filesystem
    * cannot lock at all, the call fails with an {@link IOException} instead of running unlocked.
-   * Re-entrant.
+   *
+   * <p>Not re-entrant: the activator never nests it, so a thread that calls it again from inside
+   * {@code action} (through this or another backend over the same directory) is a bug, and gets
+   * an {@link IllegalStateException} instead of a silent pass-through.
    */
   @Override
   public <T> T exclusive(Critical<T> action) throws IOException {
     final long deadline = System.nanoTime() + lockWaitNanos;
     ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockKey(), key -> new ReentrantLock());
+    if (jvmLock.isHeldByCurrentThread()) {
+      throw new IllegalStateException(
+          "The offline state lock was entered again by the thread that already holds it");
+    }
     if (!acquireJvmLock(jvmLock, deadline)) {
       throw lockTimeout();
     }
     try {
-      if (jvmLock.getHoldCount() > 1) {
-        return action.run();
-      }
       Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
       BasicFileAttributes before = requireRegularOrAbsent(lockPath);
       // Read and write, so that a FIFO swapped in after the check above opens without waiting

@@ -55,7 +55,22 @@ class FileStateBackendHardeningTest {
   }
 
   @Test
-  void twoSpellingsOfOneDirectoryShareOneLock() throws IOException {
+  void reEnteringTheLockFromTheHoldingThreadFailsLoudly() throws IOException {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+
+    assertThatThrownBy(() -> backend.exclusive(() -> {
+      try {
+        return backend.exclusive(() -> "nested");
+      } catch (IOException e) {
+        throw new IllegalStateException("unexpected", e);
+      }
+    })).isInstanceOf(IllegalStateException.class).hasMessageContaining("again");
+
+    assertThat(backend.exclusive(() -> "free again")).isEqualTo("free again");
+  }
+
+  @Test
+  void reEnteringThroughAnotherSpellingOfTheDirectoryFailsLoudlyToo() throws IOException {
     Path real = Files.createDirectory(dir.resolve("real"));
     Path link = dir.resolve("link");
     try {
@@ -63,21 +78,58 @@ class FileStateBackendHardeningTest {
     } catch (UnsupportedOperationException | IOException e) {
       assumeTrue(false, "symbolic links are not available");
     }
-    FileStateBackend viaReal = FileStateBackend.withLockSettings(real, 300, 10,
-        java.nio.channels.FileChannel::tryLock);
+    FileStateBackend viaReal = FileStateBackend.inDirectory(real);
+    FileStateBackend viaLink = FileStateBackend.inDirectory(link);
+
+    assertThatThrownBy(() -> viaReal.exclusive(() -> {
+      try {
+        return viaLink.exclusive(() -> "nested");
+      } catch (IOException e) {
+        throw new IllegalStateException("unexpected", e);
+      }
+    })).isInstanceOf(IllegalStateException.class).hasMessageContaining("again");
+  }
+
+  @Test
+  void twoSpellingsOfOneDirectoryExcludeEachOtherAcrossThreads() throws Exception {
+    Path real = Files.createDirectory(dir.resolve("real2"));
+    Path link = dir.resolve("link2");
+    try {
+      Files.createSymbolicLink(link, real);
+    } catch (UnsupportedOperationException | IOException e) {
+      assumeTrue(false, "symbolic links are not available");
+    }
+    FileStateBackend viaReal = FileStateBackend.inDirectory(real);
     FileStateBackend viaLink = FileStateBackend.withLockSettings(link, 300, 10,
         java.nio.channels.FileChannel::tryLock);
-    AtomicBoolean ranNested = new AtomicBoolean();
-
-    viaReal.exclusive(() -> {
+    java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    Thread holder = new Thread(() -> {
       try {
-        return viaLink.exclusive(() -> ranNested.getAndSet(true));
+        viaReal.exclusive(() -> {
+          held.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return null;
+        });
       } catch (IOException e) {
         throw new IllegalStateException(e);
       }
     });
+    holder.start();
+    try {
+      held.await();
 
-    assertThat(ranNested).isTrue();
+      assertThatThrownBy(() -> viaLink.exclusive(() -> "ran"))
+          .isInstanceOf(IOException.class).hasMessageContaining("Timed out");
+    } finally {
+      release.countDown();
+      holder.join();
+    }
+    assertThat(viaLink.exclusive(() -> "ran")).isEqualTo("ran");
   }
 
   @Test

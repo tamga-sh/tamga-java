@@ -860,7 +860,7 @@ API's offline activation plan and its normative amendments (A1-A32). Facts that 
   only raises the high-water mark on a freshly re-loaded record. The installed bundle is stored
   canonically, never as imported text. A path that already holds the lock never calls
   `exclusive` again (a backend need not be re-entrant: `OfflineActivatorNestedLockTest` uses one
-  that is not), and `verifyInstalled` reports an installed bundle replaced twice in one call as a
+  that is not, and `FileStateBackend.exclusive` throws `IllegalStateException` on re-entry), and `verifyInstalled` reports an installed bundle replaced twice in one call as a
   retryable `STATE_BACKEND` ("call again"), never `STATE_MISSING`.
 - **Never write a `\uXXXX` escape in a test** (checkstyle `AvoidEscapedUnicodeCharacters`): use
   `Character.toChars` helpers.

@@ -172,18 +172,12 @@ class FileStateBackendTest {
   }
 
   @Test
-  void exclusiveIsReentrantAndLeavesTheLockFileOwnerOnly() throws IOException {
+  void exclusiveLeavesTheLockFileOwnerOnly() throws IOException {
     FileStateBackend backend = FileStateBackend.inDirectory(dir.resolve("sub"));
 
-    String result = backend.exclusive(() -> {
-      try {
-        return backend.exclusive(() -> "nested");
-      } catch (IOException e) {
-        return "failed";
-      }
-    });
+    String result = backend.exclusive(() -> "ran");
 
-    assertThat(result).isEqualTo("nested");
+    assertThat(result).isEqualTo("ran");
     Path lock = dir.resolve("sub").resolve(FileStateBackend.LOCK_NAME);
     assertThat(lock).exists();
     if (POSIX) {

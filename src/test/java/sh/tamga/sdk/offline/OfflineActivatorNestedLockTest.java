@@ -17,16 +17,16 @@ class OfflineActivatorNestedLockTest {
   private static final Duration BOUND = Duration.ofSeconds(2);
 
   /**
-   * A real file backend whose lock sections first run a hook while the lock is held. It is also
-   * non-reentrant for the calling thread, as the {@link StateBackend} contract allows: a nested
-   * section is a failure, not a stall.
+   * A real file backend that first runs a hook (another process's work) before each lock section.
+   * It is also non-reentrant for the calling thread, as the {@link StateBackend} contract allows:
+   * a nested section is a failure, not a stall.
    */
-  private static final class InsideLockHook implements StateBackend {
+  private static final class BeforeLockHook implements StateBackend {
     private final FileStateBackend inner;
     private Runnable hook;
     private final ThreadLocal<Boolean> inside = new ThreadLocal<>();
 
-    InsideLockHook(FileStateBackend inner) {
+    BeforeLockHook(FileStateBackend inner) {
       this.inner = inner;
     }
 
@@ -45,14 +45,15 @@ class OfflineActivatorNestedLockTest {
       if (inside.get() != null) {
         throw new IllegalStateException("exclusive() entered again by the thread holding it");
       }
+      // Another process gets in between the caller's unlocked read and its locked section.
+      Runnable once = hook;
+      hook = null;
+      if (once != null) {
+        once.run();
+      }
       return inner.exclusive(() -> {
         inside.set(Boolean.TRUE);
         try {
-          Runnable once = hook;
-          hook = null;
-          if (once != null) {
-            once.run();
-          }
           return action.run();
         } finally {
           inside.remove();
@@ -63,12 +64,12 @@ class OfflineActivatorNestedLockTest {
 
   /** A stale receipt, a seat installed again, and a second activator on the same directory. */
   private static final class Scenario {
-    final InsideLockHook backend;
+    final BeforeLockHook backend;
     final Fixture fx;
     final OfflineActivator other;
 
     Scenario(Path dir) {
-      this.backend = new InsideLockHook(FileStateBackend.inDirectory(dir));
+      this.backend = new BeforeLockHook(FileStateBackend.inDirectory(dir));
       this.fx = new Fixture(backend, true);
       this.other = new OfflineActivator(fx.config(FileStateBackend.inDirectory(dir),
           TestKeySets.active(fx.signer)).build());
