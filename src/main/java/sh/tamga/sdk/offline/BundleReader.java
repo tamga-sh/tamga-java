@@ -93,7 +93,8 @@ final class BundleReader {
       throw OfflineException.bundleInvalid();
     }
     String enc = envelope.get("enc").asText();
-    byte[] signature = Base64.getDecoder().decode(envelope.get("sig").asText());
+    String sig = envelope.get("sig").asText();
+    byte[] signature = strictBase64(sig);
     // The signature covers the base64 STRING of enc, as transmitted -- not its decoded bytes.
     byte[] message = enc.getBytes(StandardCharsets.UTF_8);
     SigningKeySet set = keys == null ? SigningKeySet.empty() : keys;
@@ -103,8 +104,21 @@ final class BundleReader {
     if (!vouched) {
       throw OfflineException.bundleInvalid();
     }
-    return shape(TamgaJsonMapper.strictReader().readTree(Base64.getDecoder().decode(enc)),
-        canonicalText(enc, envelope.get("sig").asText()));
+    return shape(TamgaJsonMapper.strictReader().readTree(strictBase64(enc)),
+        canonicalText(enc, sig));
+  }
+
+  /**
+   * Decodes standard base64 only if the text is exactly what the encoder would write for those
+   * bytes: the JDK decoder also accepts missing padding and non-zero padding bits, two spellings
+   * of the same bytes that would let a stored record grow without breaking the signature.
+   */
+  private static byte[] strictBase64(String text) {
+    byte[] decoded = Base64.getDecoder().decode(text);
+    if (!Base64.getEncoder().encodeToString(decoded).equals(text)) {
+      throw OfflineException.bundleInvalid();
+    }
+    return decoded;
   }
 
   /**
