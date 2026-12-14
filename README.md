@@ -1077,6 +1077,101 @@ explicit choice.
 The dataset you require is compared with the one the signed payload carries; a proof is verified
 over its own bytes, never over a re-serialised payload.
 
+## Offline activation (air-gapped devices)
+
+A device with no network at all can still be activated: it builds a request, a person carries it
+(as a file, a QR code or a link) to the Tamga activation page on any connected device, and carries
+the `.tamga` bundle the page returns back. The same exchange renews an expiring bundle and hands
+the seat back (offline deactivation). `sh.tamga.sdk.offline` does no networking and no UI.
+
+```java
+OfflineActivator activator = new OfflineActivator(OfflineConfig.builder()
+    .accountId(ACCOUNT_ID).productId(PRODUCT_ID)
+    .licenseKey(licenseKey)
+    .fingerprint(HardwareFingerprints.detector(ACCOUNT_ID).detect())
+    // The account's ML-DSA-87 public keys, compiled into the build. Pin the keys you rotated out
+    // as the second argument: they verify what is already installed but sign nothing new.
+    .trustedKeys(SigningKeySet.ofPublicKeys(
+        Arrays.asList(ACTIVE_KEY), Arrays.asList(ROTATED_OUT_KEY)))
+    .pageBaseUrl("https://console.example.com")
+    .build());
+```
+
+Call this at every start. It never mints a new request while one is waiting, so the request the
+customer is carrying stays valid:
+
+```java
+static String startUp(OfflineActivator activator, MachineInfo machine) {
+  OfflineStatus status;
+  try {
+    status = activator.status();
+    if (status.state() == OfflineStatus.State.INSTALLED) {
+      VerifiedOffline verified = activator.verifyInstalled();
+      return "licensed until " + verified.bundle().expiresAt();
+    }
+  } catch (OfflineException e) {
+    if (e.code() != OfflineException.Code.STATE_TAMPERED) {
+      throw e;
+    }
+    // Damaged, foreign or tampered state, or a mis-set licence key: all look the same. An
+    // activation request starts again from an empty record.
+    status = OfflineStatus.none();
+  }
+  OfflineRequest request = status.state() == OfflineStatus.State.PENDING
+      ? activator.pendingRequest().get()
+      : activator.createRequest(RequestKind.ACTIVATE, machine);
+  return "carry " + request.fileName();  // or show request.url() as a link or QR code
+}
+```
+
+`request.fileBytes()` is the `.req` file; `request.url()` is the activation-page link (set when
+`pageBaseUrl` is). When the `.tamga` file comes back, read it as UTF-8 text:
+
+```java
+VerifiedOffline verified = activator.importBundle(
+    new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+```
+
+Renew with `activator.createRequest(RequestKind.RENEW)` and import the answer the same way. To hand
+the seat back:
+
+```java
+DeactivationReceipt receipt = activator.createDeactivationReceipt();  // the licence stops locally
+// carry receipt.request() to the page; once the page accepted it:
+activator.clearDeactivationReceipt(receipt.jti());
+```
+
+`pendingReceipts()` shows the receipts again after a restart (a receipt older than 7 days is
+re-made, because the server refuses requests over 30 days old), and
+`activator.receiptOutstanding()` tells an interface to keep nagging.
+
+**What it protects and what it does not.** The state (the pending request, the installed bundle,
+a high-water mark of the highest trusted time seen, the last 16 handed-back bundle ids) is sealed
+with AES-256-GCM under a key derived from the licence key, account, product and fingerprint, kept
+by default in one owner-only file in the platform's per-user data directory. A clock set back by
+more than `rollbackToleranceSeconds` (default 300) raises `CLOCK_ROLLBACK`; importing a fresh
+bundle is the way out. The seal stops third parties and casual edits, **not the licence holder**:
+they hold the licence key and the fingerprint, so they can derive the key and forge the record
+(replay an old bundle, undo a local deactivation, lower the high-water mark) until the bundle's
+expiry. The real bounds are the server-side `offline_ttl` and the transfer limit: set an
+`offline_ttl` if you need a hard bound, and implement `StateBackend` over an OS keychain or secure
+element to raise the bar.
+
+- **`STATE_TAMPERED`** covers every authentication failure of the sealed state, so a mis-set
+  licence key or another device's fingerprint is indistinguishable from damage. The recovery is
+  `createRequest(RequestKind.ACTIVATE)`, which starts from an empty record (and forgets handed-back
+  bundle ids and outstanding receipts); nothing else resets anything.
+- **Every refusal of a bad bundle is one opaque `OFFLINE_BUNDLE_INVALID`** (up to and including the
+  signature check), so a forgery learns nothing about which check failed.
+- **`verifyInstalled()` caches nothing**: it opens the state and checks three ML-DSA-87
+  signatures, a few milliseconds on current hardware. Call it at start-up and keep the result.
+- **Android and iOS-like sandboxes have no default directory:** pass a `FileStateBackend` over
+  `Context.getNoBackupFilesDir()` (so the record is not backed up and restored on another device).
+  The file backend locks a sibling file around every read-modify-write; it needs a local file
+  system with working locks.
+- **Tests:** `TestBundles` (in `sh.tamga.sdk.testing`) builds a bundle that answers a request an
+  activator created, signed by a `TestSigningKey` you trust in the test.
+
 ## Testing your integration
 
 Every Tamga signature is made under a FIPS 204 context string, so a throwaway key and a generic

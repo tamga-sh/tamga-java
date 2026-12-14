@@ -43,13 +43,13 @@ Every cryptographic operation is implemented natively in Java, in `sh.tamga.sdk.
 transport is built directly on OkHttp — never used for crypto. If you find yourself
 importing `org.bouncycastle` from outside `sh.tamga.sdk.crypto` (tests excepted, for signing
 fixtures; and `sh.tamga.sdk.testing`, below), or importing `sh.tamga.sdk.crypto` from outside
-`crypto/`, `checkout/`, `proof/` or `testing/`, stop — those are the only packages allowed to touch
+`crypto/`, `checkout/`, `proof/`, `offline/` (AES-GCM and HKDF for the sealed state) or `testing/`, stop — those are the only packages allowed to touch
 either.
 
 `sh.tamga.sdk.testing` is the one signing surface in the main artifact, and it is **test-only**: a
 throwaway ML-DSA-87 key (`TestSigningKey`) plus builders for licence/machine files, `v3.` proofs,
 signed validation responses and key sets (`TestFiles`, `TestPayloads`, `TestProofs`,
-`TestResponses`, `TestKeySets`), so an integrator's own tests can feed the public verifiers. It is
+`TestResponses`, `TestKeySets`, `TestBundles`), so an integrator's own tests can feed the public verifiers. It is
 the reason that package is allowed the two imports above. Rules for it: nothing in production
 code may import it, the verify path must not depend on it, it must never expose or import a
 private key (only `generate()` / `fromSeed(32 bytes)`), and its builders sign exactly the
@@ -843,3 +843,21 @@ etc.) — `release-please` (release-type: `simple`) parses these directly to dri
 and cut tags; `com.palantir.git-version` then derives the actual build version from that tag at
 build time (no hand-bumped version file anywhere in this repo). A commit that doesn't follow the
 convention is invisible to the release automation, not just a style nit.
+
+## Offline activation (`offline/`)
+
+`sh.tamga.sdk.offline` implements module 21 (air-gapped activation); the contract is the Tamga
+API's offline activation plan and its normative amendments (A1-A32). Facts that are easy to break:
+
+- **Vectors are the server's, not ours.** `src/test/resources/offline-vectors/` is copied with `cp`
+  (never regenerated, never `git show >`) from the API repository; `PROVENANCE.md` names the source
+  commit and `OfflineVectorProvenanceTest` fails on a drifted file. The `offline-bundle-v1.json`
+  key is public: never put it in a production key set.
+- **Bytecode `--release 11`:** no records, no switch expressions, no text blocks.
+- **One opaque `OFFLINE_BUNDLE_INVALID`** for every failure up to and including the signature
+  check; never add detail to it.
+- **Every state write is a read-modify-write inside `StateBackend.exclusive`**; `verifyInstalled`
+  only raises the high-water mark on a freshly re-loaded record. The installed bundle is stored
+  canonically, never as imported text.
+- **Never write a `\uXXXX` escape in a test** (checkstyle `AvoidEscapedUnicodeCharacters`): use
+  `Character.toChars` helpers.
