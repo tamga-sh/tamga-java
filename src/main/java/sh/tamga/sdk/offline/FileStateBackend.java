@@ -69,9 +69,10 @@ import java.util.function.Predicate;
  */
 public final class FileStateBackend implements StateBackend {
 
-  static final String FILE_NAME = "offline-state-v1.bin";
+  /** One name per SDK ({@code offline-state-<sdk>-v1.bin}), so two SDKs never share a file. */
+  static final String FILE_NAME = "offline-state-java-v1.bin";
   static final String LOCK_NAME = "offline-state-v1.lock";
-  static final String TEMP_PREFIX = ".offline-state-v1.bin.";
+  static final String TEMP_PREFIX = "." + FILE_NAME + ".";
   static final String TEMP_SUFFIX = ".tmp";
   /** A real record is a few kilobytes (it holds one bundle); this is generous. */
   static final int MAX_STATE_BYTES = 2 * 1024 * 1024;

@@ -36,7 +36,18 @@ class FileStateBackendTest {
     assertThat(backend.load()).containsExactly(1, 2, 3);
     backend.store(new byte[] {9});
     assertThat(backend.load()).containsExactly(9);
-    assertThat(backend.path().getFileName().toString()).isEqualTo("offline-state-v1.bin");
+    assertThat(backend.path().getFileName().toString()).isEqualTo("offline-state-java-v1.bin");
+  }
+
+  @Test
+  void defaultFileNameIsNamedForThisSdkSoNoTwoLibrariesShareOneFile() {
+    // Wire contract between the SDKs (spec A43): offline-state-<sdk>-v1.bin, one name per SDK.
+    assertThat(FileStateBackend.FILE_NAME).isEqualTo("offline-state-java-v1.bin");
+    assertThat(FileStateBackend.inDirectory(dir).path().getFileName().toString())
+        .isEqualTo("offline-state-java-v1.bin");
+    FileStateBackend.withDefaultDirectory(Fixture.ACCOUNT, Fixture.PRODUCT).ifPresent(
+        b -> assertThat(b.path().getFileName().toString())
+            .isEqualTo("offline-state-java-v1.bin"));
   }
 
   @Test
@@ -70,7 +81,7 @@ class FileStateBackendTest {
 
     try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
       assertThat(entries.map(p -> p.toFile().getName())).containsExactly(
-          "offline-state-v1.bin");
+          FileStateBackend.FILE_NAME);
     }
   }
 
@@ -79,7 +90,7 @@ class FileStateBackendTest {
       throws IOException {
     assumeTrue(POSIX);
     Path target = Files.write(dir.resolve("elsewhere"), new byte[] {7});
-    Path link = dir.resolve("offline-state-v1.bin");
+    Path link = dir.resolve(FileStateBackend.FILE_NAME);
     Files.createSymbolicLink(link, target);
     FileStateBackend backend = FileStateBackend.inDirectory(dir);
 
@@ -95,7 +106,7 @@ class FileStateBackendTest {
   @Test
   void danglingSymlinkIsAlsoReplaced() throws IOException {
     assumeTrue(POSIX);
-    Path link = dir.resolve("offline-state-v1.bin");
+    Path link = dir.resolve(FileStateBackend.FILE_NAME);
     Files.createSymbolicLink(link, dir.resolve("nowhere"));
     FileStateBackend backend = FileStateBackend.inDirectory(dir);
 
@@ -128,7 +139,7 @@ class FileStateBackendTest {
 
     assertThat(backend.path().isAbsolute()).isTrue();
     assertThat(backend.path().endsWith(Paths.get("relative", "state",
-        "offline-state-v1.bin"))).isTrue();
+        FileStateBackend.FILE_NAME))).isTrue();
   }
 
   @Test
@@ -222,7 +233,7 @@ class FileStateBackendTest {
   @Test
   void directoryAtTheStatePathIsCorruptOnLoadAndStoreNamesItAndKeepsIt()
       throws IOException {
-    Path state = Files.createDirectory(dir.resolve("offline-state-v1.bin"));
+    Path state = Files.createDirectory(dir.resolve(FileStateBackend.FILE_NAME));
     Files.write(state.resolve("precious"), new byte[] {1});
     FileStateBackend backend = FileStateBackend.inDirectory(dir);
 
@@ -236,7 +247,7 @@ class FileStateBackendTest {
   @Test
   void fifoAtTheStatePathIsCorruptAndNeverOpened() throws Exception {
     assumeTrue(POSIX);
-    Path fifo = dir.resolve("offline-state-v1.bin");
+    Path fifo = dir.resolve(FileStateBackend.FILE_NAME);
     Process process = new ProcessBuilder("mkfifo", fifo.toString()).start();
     assumeTrue(process.waitFor() == 0);
     FileStateBackend backend = FileStateBackend.inDirectory(dir);
@@ -288,8 +299,10 @@ class FileStateBackendTest {
 
   @Test
   void storeSweepsOnlyItsOwnStaleTempFiles() throws IOException {
-    Path stale = Files.write(dir.resolve(".offline-state-v1.bin.dead.tmp"), new byte[] {1});
-    Path young = Files.write(dir.resolve(".offline-state-v1.bin.live.tmp"), new byte[] {1});
+    Path stale = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "dead.tmp"),
+        new byte[] {1});
+    Path young = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "live.tmp"),
+        new byte[] {1});
     final Path foreign = Files.write(dir.resolve("other.tmp"), new byte[] {1});
     Path foreignOld = Files.write(dir.resolve(".other.tmp"), new byte[] {1});
     long now = System.currentTimeMillis();
@@ -307,7 +320,7 @@ class FileStateBackendTest {
 
   @Test
   void tempFileIsNeverReadAsTheState() throws IOException {
-    Files.write(dir.resolve(".offline-state-v1.bin.crash.tmp"), new byte[] {5});
+    Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "crash.tmp"), new byte[] {5});
 
     assertThat(FileStateBackend.inDirectory(dir).load()).isNull();
   }
