@@ -4,7 +4,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.SigningKey;
@@ -134,6 +136,45 @@ public final class SigningKeySet {
         Collections.<String>emptyList());
   }
 
+  /**
+   * As {@link #ofPublicKeys(Collection)}, for an account that has rotated: {@code active} are the
+   * current signing keys and {@code retired} the ones rotated out, which still verify what they
+   * signed. An offline bundle is imported only if an active key signed it, and an installed one
+   * keeps verifying under a retired key.
+   *
+   * @throws IllegalArgumentException if a key is listed twice in one list, or both as active and as
+   *     retired: which of the two the caller meant is not something to guess for a trust anchor.
+   */
+  public static SigningKeySet ofPublicKeys(Collection<String> active,
+      Collection<String> retired) {
+    List<Entry> entries = new ArrayList<>(ofPublicKeys(active).entries);
+    Set<String> activeIds = new HashSet<>();
+    for (Entry entry : entries) {
+      if (!activeIds.add(entry.computedKeyId)) {
+        throw new IllegalArgumentException("Signing key " + entry.computedKeyId
+            + " is listed twice as active");
+      }
+    }
+    Set<String> retiredIds = new HashSet<>();
+    if (retired != null) {
+      for (String publicKey : retired) {
+        byte[] decoded = decodeOrThrow(publicKey);
+        String keyId = MlDsa87.keyId(decoded);
+        if (activeIds.contains(keyId)) {
+          throw new IllegalArgumentException("Signing key " + keyId
+              + " is listed as both active and retired");
+        }
+        if (!retiredIds.add(keyId)) {
+          throw new IllegalArgumentException("Signing key " + keyId
+              + " is listed twice as retired");
+        }
+        entries.add(new Entry(SigningKey.retiredMlDsa87(keyId, publicKey), decoded, keyId));
+      }
+    }
+    return new SigningKeySet(entries, Collections.<String>emptyList(),
+        Collections.<String>emptyList());
+  }
+
   /** As {@link #ofPublicKeys(Collection)}, for keys listed inline. */
   public static SigningKeySet ofPublicKeys(String... publicKeysBase64) {
     return ofPublicKeys(publicKeysBase64 == null ? Collections.<String>emptyList()
@@ -228,6 +269,24 @@ public final class SigningKeySet {
   public boolean verifiesWithAnyKey(byte[] message, byte[] signature, MlDsa87.Context context) {
     for (Entry entry : entries) {
       if (MlDsa87.verify(entry.publicKey(), message, signature, context)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * As {@link #verifiesWithAnyKey}, but only keys that are {@linkplain SigningKey#isLive() live}
+   * (status {@code active}, as the server publishes it) may vouch for the signature.
+   *
+   * <p>For a document that must be freshly issued, such as an offline activation bundle being
+   * imported: a retired key still verifies what it signed before the rotation, but it is not one
+   * the server signs new bundles with.
+   */
+  public boolean verifiesWithLiveKey(byte[] message, byte[] signature, MlDsa87.Context context) {
+    for (Entry entry : entries) {
+      if (entry.key().isLive()
+          && MlDsa87.verify(entry.publicKey(), message, signature, context)) {
         return true;
       }
     }

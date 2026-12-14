@@ -71,4 +71,44 @@ class HkdfTest {
 
     assertThat(derived).hasSize(50);
   }
+
+  @Test
+  void offlineStateKeyMatchesAnIndependentHkdfComputation() {
+    // Computed with Python's hmac/hashlib: HKDF-SHA256(ikm="lk", salt="tamga:offline-state-v1",
+    // info="acc" 0x00 "prod" 0x00 "fp").
+    byte[] key = Hkdf.deriveOfflineStateKey("lk", "acc", "prod", "fp");
+
+    assertThat(toHex(key))
+        .isEqualTo("5b4741a788853274f7c44fd2eb4bf99f3ca8281485bfedab1e5100ac8b3b6069");
+  }
+
+  @Test
+  void offlineStateKeyBindsEveryInputAndKeepsTheSeparators() {
+    byte[] base = Hkdf.deriveOfflineStateKey("lk", "acc", "prod", "fp");
+
+    assertThat(Hkdf.deriveOfflineStateKey("lk", "acc", "prod", "fp")).isEqualTo(base);
+    assertThat(Hkdf.deriveOfflineStateKey("lk2", "acc", "prod", "fp")).isNotEqualTo(base);
+    assertThat(Hkdf.deriveOfflineStateKey("lk", "acc2", "prod", "fp")).isNotEqualTo(base);
+    assertThat(Hkdf.deriveOfflineStateKey("lk", "acc", "prod2", "fp")).isNotEqualTo(base);
+    assertThat(Hkdf.deriveOfflineStateKey("lk", "acc", "prod", "fp2")).isNotEqualTo(base);
+    assertThat(Hkdf.deriveOfflineStateKey("lk", "ac", "cprod", "fp")).isNotEqualTo(base);
+  }
+
+  private static String toHex(byte[] bytes) {
+    StringBuilder out = new StringBuilder();
+    for (byte b : bytes) {
+      out.append(String.format("%02x", b));
+    }
+    return out.toString();
+  }
+
+  @Test
+  void deriveRefusesAnOutputBeyond255HashBlocks() {
+    byte[] key = new byte[32];
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+        () -> Hkdf.derive(key, new byte[0], new byte[0], 255 * 32 + 1))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(Hkdf.derive(key, new byte[0], new byte[0], 255 * 32)).hasSize(255 * 32);
+  }
 }

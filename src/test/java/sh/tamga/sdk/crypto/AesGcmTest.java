@@ -116,4 +116,52 @@ class AesGcmTest {
     assertThatThrownBy(() -> AesGcm.seal(wrongLengthKey, nonce, plaintext))
         .isInstanceOf(AesGcm.MalformedAesGcmInputException.class);
   }
+
+  @Test
+  void sealWithAssociatedDataBindsTheDataToTheTag() {
+    byte[] key = randomBytes(32);
+    byte[] nonce = randomBytes(AesGcm.NONCE_LENGTH);
+    byte[] aad = "tamga-offline-state/v1".getBytes(StandardCharsets.UTF_8);
+    byte[] plaintext = "sealed record".getBytes(StandardCharsets.UTF_8);
+
+    AesGcm.SealedData sealed = AesGcm.seal(key, nonce, aad, plaintext);
+
+    assertThat(AesGcm.open(key, nonce, aad, sealed.ciphertext(), sealed.tag()))
+        .isEqualTo(plaintext);
+    assertThatThrownBy(() -> AesGcm.open(key, nonce, "other".getBytes(StandardCharsets.UTF_8),
+        sealed.ciphertext(), sealed.tag()))
+        .isInstanceOf(AesGcm.AuthenticationFailedException.class);
+    assertThatThrownBy(() -> AesGcm.open(key, nonce, sealed.ciphertext(), sealed.tag()))
+        .isInstanceOf(AesGcm.AuthenticationFailedException.class);
+  }
+
+  @Test
+  void theOverloadsWithoutAssociatedDataAreTheEmptyAssociatedDataForm() {
+    byte[] key = randomBytes(32);
+    byte[] nonce = randomBytes(AesGcm.NONCE_LENGTH);
+    byte[] plaintext = "payload".getBytes(StandardCharsets.UTF_8);
+
+    AesGcm.SealedData sealed = AesGcm.seal(key, nonce, new byte[0], plaintext);
+
+    assertThat(AesGcm.open(key, nonce, sealed.ciphertext(), sealed.tag())).isEqualTo(plaintext);
+  }
+
+  @Test
+  void sealRejectsNullAssociatedData() {
+    byte[] key = randomBytes(32);
+    byte[] nonce = randomBytes(AesGcm.NONCE_LENGTH);
+
+    assertThatThrownBy(() -> AesGcm.seal(key, nonce, null, new byte[1]))
+        .isInstanceOf(AesGcm.MalformedAesGcmInputException.class);
+  }
+
+  @Test
+  void openWithAssociatedDataRefusesNullAssociatedData() {
+    byte[] key = new byte[32];
+    byte[] nonce = new byte[12];
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+        () -> AesGcm.open(key, nonce, null, new byte[1], new byte[16]))
+        .isInstanceOf(AesGcm.MalformedAesGcmInputException.class);
+  }
 }

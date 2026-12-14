@@ -60,7 +60,9 @@ public final class MlDsa87 {
     /** A {@code v3.} offline proof. */
     OFFLINE_PROOF("tamga/offline-proof/v3"),
     /** A signed validation response ({@code meta.signed}). */
-    VALIDATION_RESPONSE("tamga/validation-response/v1");
+    VALIDATION_RESPONSE("tamga/validation-response/v1"),
+    /** A {@code -----BEGIN TAMGA OFFLINE BUNDLE-----} offline activation bundle. */
+    OFFLINE_BUNDLE("tamga/offline-bundle/v1");
 
     private final String value;
 

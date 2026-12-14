@@ -40,6 +40,7 @@ class MlDsa87Test {
     assertThat(MlDsa87.Context.OFFLINE_PROOF.value()).isEqualTo("tamga/offline-proof/v3");
     assertThat(MlDsa87.Context.VALIDATION_RESPONSE.value())
         .isEqualTo("tamga/validation-response/v1");
+    assertThat(MlDsa87.Context.OFFLINE_BUNDLE.value()).isEqualTo("tamga/offline-bundle/v1");
   }
 
   @Test

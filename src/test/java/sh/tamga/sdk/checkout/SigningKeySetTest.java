@@ -232,4 +232,23 @@ class SigningKeySetTest {
 
     assertThat(entry.publicKey()).isEqualTo(Base64.getDecoder().decode(KEY));
   }
+
+  @Test
+  void verifiesWithLiveKeyIgnoresRetiredKeys() {
+    sh.tamga.sdk.testing.TestSigningKey signer = sh.tamga.sdk.testing.TestSigningKey.generate();
+    byte[] message = {1, 2, 3};
+    byte[] signature = signer.sign(message, MlDsa87.Context.OFFLINE_BUNDLE);
+    SigningKeySet live = sh.tamga.sdk.testing.TestKeySets.active(signer);
+    SigningKeySet retired = sh.tamga.sdk.testing.TestKeySets.withRetired(
+        sh.tamga.sdk.testing.TestSigningKey.generate(), signer);
+
+    assertThat(live.verifiesWithLiveKey(message, signature, MlDsa87.Context.OFFLINE_BUNDLE))
+        .isTrue();
+    assertThat(retired.verifiesWithLiveKey(message, signature, MlDsa87.Context.OFFLINE_BUNDLE))
+        .isFalse();
+    assertThat(retired.verifiesWithAnyKey(message, signature, MlDsa87.Context.OFFLINE_BUNDLE))
+        .isTrue();
+    assertThat(live.verifiesWithLiveKey(message, signature, MlDsa87.Context.LICENSE_FILE))
+        .isFalse();
+  }
 }

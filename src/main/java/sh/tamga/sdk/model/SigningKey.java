@@ -109,6 +109,15 @@ public final class SigningKey {
   }
 
   /**
+   * As {@link #mlDsa87}, for a key the account has since rotated out: it still verifies what it
+   * signed, but it is not {@linkplain #isLive() live}, so a fresh offline bundle signed with it is
+   * refused at import while a bundle installed under it keeps verifying.
+   */
+  public static SigningKey retiredMlDsa87(String keyId, String publicKey) {
+    return new SigningKey(keyId, ML_DSA_87_ALGORITHM, publicKey, RETIRED_STATUS, null, null);
+  }
+
+  /**
    * The key's id: the JSON:API resource {@code id}, and the value an offline file's {@code kid}
    * claim names.
    */
