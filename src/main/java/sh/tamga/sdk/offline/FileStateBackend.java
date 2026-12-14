@@ -378,26 +378,13 @@ public final class FileStateBackend implements StateBackend {
    * (as far as it exists), so two spellings of one directory share one lock instead of one
    * blocking the other as a foreign holder.
    */
-  private Path lockKey() {
+  private Path lockKey() throws IOException {
     Path existing = directory;
-    Path rest = null;
-    while (existing != null && !Files.exists(existing)) {
-      Path name = existing.getFileName();
-      if (name == null) {
-        return lockPath;
-      }
-      rest = rest == null ? name : name.resolve(rest);
-      existing = existing.getParent();
+    while (!Files.exists(existing)) {
+      // The root exists, so an absolute path always ends the loop before it runs out of parents.
+      existing = java.util.Objects.requireNonNull(existing.getParent());
     }
-    if (existing == null) {
-      return lockPath;
-    }
-    try {
-      Path real = existing.toRealPath();
-      return (rest == null ? real : real.resolve(rest)).resolve(LOCK_NAME);
-    } catch (IOException e) {
-      return lockPath;
-    }
+    return existing.toRealPath().resolve(existing.relativize(directory)).resolve(LOCK_NAME);
   }
 
   private boolean acquireJvmLock(ReentrantLock jvmLock, long deadline) throws IOException {
@@ -500,8 +487,7 @@ public final class FileStateBackend implements StateBackend {
   static void sweepStaleTempFiles(Path directory, long nowMillis) {
     try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
       for (Path entry : entries) {
-        Path fileName = entry.getFileName();
-        String name = fileName == null ? "" : fileName.toString();
+        String name = String.valueOf(entry.getFileName());
         if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) {
           continue;
         }

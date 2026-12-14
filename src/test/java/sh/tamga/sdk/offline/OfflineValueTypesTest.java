@@ -63,4 +63,76 @@ class OfflineValueTypesTest {
     assertThat(OfflineStatus.installed(null).expiry()).isEmpty();
     assertThat(OfflineStatus.none().expiry()).isEmpty();
   }
+
+  private static BundleInfo bundleWith(int field) {
+    return new BundleInfo(field == 0 ? RequestKind.RENEW : RequestKind.ACTIVATE,
+        field == 1 ? "j2" : "j", field == 2 ? 11L : 10L, field == 3 ? Long.valueOf(6) : 5L,
+        field == 4 ? "key2" : "key", field == 5 ? "lic2" : "lic", field == 6 ? "mac2" : "mac",
+        field == 7 ? "nonce2" : "nonce", field == 8 ? "digest2" : "digest");
+  }
+
+  @Test
+  void bundleInfoDiffersInEveryField() {
+    BundleInfo base = bundle("j", 5L);
+
+    for (int field = 0; field <= 8; field++) {
+      assertThat(bundleWith(field)).as("field %d", field).isNotEqualTo(base);
+    }
+    assertThat(base).isEqualTo(new BundleInfo(RequestKind.ACTIVATE, "j", 10L, 5L, "key", "lic",
+        "mac", "nonce", "digest"));
+  }
+
+  private static OfflineRequest requestWith(int field) {
+    return new OfflineRequest(field == 0 ? RequestKind.RENEW : RequestKind.DEACTIVATE,
+        field == 1 ? "tor1.y" : "tor1.x", field == 2 ? "other.txt" : "file.txt",
+        field == 3 ? "https://x/z" : "https://x/y", field == 4 ? "n2" : "n",
+        field == 5 ? "d2" : "digest");
+  }
+
+  @Test
+  void offlineRequestDiffersInEveryField() {
+    OfflineRequest base = requestWith(-1);
+
+    for (int field = 0; field <= 5; field++) {
+      assertThat(requestWith(field)).as("field %d", field).isNotEqualTo(base);
+    }
+    assertThat(base).isEqualTo(requestWith(-1)).isNotEqualTo(null).isNotEqualTo("x");
+    assertThat(base).isEqualTo(base);
+  }
+
+  private static MachineInfo machineWith(int field) {
+    return MachineInfo.builder().name(field == 0 ? "n2" : "n").hostname(field == 1 ? "h2" : "h")
+        .platform(field == 2 ? "p2" : "p").cores(field == 3 ? 2 : 1).memory(field == 4 ? 2L : 1L)
+        .disk(field == 5 ? 2L : 1L).build();
+  }
+
+  @Test
+  void machineInfoDiffersInEveryField() {
+    MachineInfo base = machineWith(-1);
+
+    for (int field = 0; field <= 5; field++) {
+      assertThat(machineWith(field)).as("field %d", field).isNotEqualTo(base);
+    }
+    assertThat(base).isEqualTo(machineWith(-1)).isNotEqualTo(null).isNotEqualTo("x");
+    assertThat(base).isEqualTo(base);
+  }
+
+  @Test
+  void deactivationReceiptDiffersInEveryFieldAndTypeChecks() {
+    DeactivationReceipt base = new DeactivationReceipt("j", request("n"), 7L);
+
+    assertThat(base).isNotEqualTo(new DeactivationReceipt("k", request("n"), 7L))
+        .isNotEqualTo(null).isNotEqualTo("x");
+    assertThat(base).isEqualTo(base);
+  }
+
+  @Test
+  void statusDiffersInEveryFieldAndTypeChecks() {
+    OfflineStatus installed = OfflineStatus.installed(9L);
+
+    assertThat(installed).isNotEqualTo(OfflineStatus.installed(10L)).isNotEqualTo(null)
+        .isNotEqualTo("x");
+    assertThat(installed).isEqualTo(installed);
+    assertThat(OfflineStatus.tombstoned()).isNotEqualTo(OfflineStatus.none());
+  }
 }

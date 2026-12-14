@@ -76,4 +76,19 @@ class OfflineActivatorReceiptRemintTest {
     assertThat(fx.activator.pendingReceipts().get(0).createdAt())
         .isEqualTo(Fixture.START + EIGHT_DAYS);
   }
+
+  @Test
+  void stateDamagedWhileWaitingForTheLockIsReportedNotHiddenByTheInMemoryFallback() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    fx.install();
+    fx.activator.createDeactivationReceipt();
+    fx.clock.addAndGet(EIGHT_DAYS);
+    backend.beforeNextExclusive = () -> backend.inner.set(new byte[] {1, 2, 3});
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> fx.activator.pendingReceipts())
+        .isInstanceOf(OfflineException.class)
+        .extracting(e -> ((OfflineException) e).code())
+        .isEqualTo(OfflineException.Code.STATE_TAMPERED);
+  }
 }

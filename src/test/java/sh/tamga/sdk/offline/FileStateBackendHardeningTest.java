@@ -256,4 +256,77 @@ class FileStateBackendHardeningTest {
         .isEqualTo(OfflineException.Code.STATE_BACKEND);
     assertThat(seeded.activator.pendingRequest()).isPresent();
   }
+
+  @Test
+  void lockOnDirectoryThatDoesNotExistYetCreatesItsWholeChain() throws IOException {
+    Path deep = dir.resolve("a").resolve("b").resolve("c");
+    FileStateBackend backend = FileStateBackend.inDirectory(deep);
+
+    assertThat(backend.exclusive(() -> "ran")).isEqualTo("ran");
+
+    assertThat(deep.resolve(FileStateBackend.LOCK_NAME)).exists();
+  }
+
+  @Test
+  void interruptedWhileWaitingForTheInProcessLockIsReportedAsAnInterrupt() throws Exception {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    Thread holder = new Thread(() -> {
+      try {
+        backend.exclusive(() -> {
+          held.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return null;
+        });
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      }
+    });
+    holder.start();
+    try {
+      held.await();
+      Thread.currentThread().interrupt();
+
+      assertThatThrownBy(() -> backend.exclusive(() -> null))
+          .isInstanceOf(InterruptedIOException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+      release.countDown();
+      holder.join();
+    }
+  }
+
+  @Test
+  void interruptedDuringTheRenameRetryDelayGivesUpWithTheFailureAndKeepsTheFlag() {
+    IOException failure = new IOException("busy");
+
+    try {
+      Thread.currentThread().interrupt();
+      assertThatThrownBy(() -> FileStateBackend.retryTransient(3, 1_000, e -> true, () -> {
+        throw failure;
+      })).isSameAs(failure);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void stateFileThatVanishesWhileItFailsToOpenReportsTheOpenFailure() throws IOException {
+    FileStateBackend seed = FileStateBackend.inDirectory(dir);
+    seed.store(new byte[] {1});
+    FileStateBackend vanishing = FileStateBackend.withOpener(dir, path -> {
+      Files.delete(path);
+      throw new IOException("gone");
+    });
+
+    assertThatThrownBy(vanishing::load).isInstanceOf(IOException.class)
+        .isNotInstanceOf(StateBackend.CorruptStateException.class).hasMessage("gone");
+  }
 }
