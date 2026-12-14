@@ -1,11 +1,11 @@
 # Provenance of the offline-activation vectors
 
 - **Copied from:** `tests/fixtures/` in the tamga-api repository (module 21, offline activation),
-  branch `feat/offline-activation-contract` at commit
-  `c7fb0aeab97ae33968c0bc517ad54e3746cea048`, with `cp`, byte for byte. Do not edit them by hand
-  and do not regenerate them from this repository.
-- **Provisional:** the files are re-copied from the merged PR-A1 commit once it exists; this file and
-  the hashes below are updated then (the contents are expected not to change).
+  `main` at the merged PR-A1 commit `75d878416fa127e7bcaafadb7d57d39adb5365db`, with `cp`, byte
+  for byte (the blobs at that commit were hashed and compared first). Do not edit them by hand and
+  do not regenerate them from this repository. They are unchanged from the earlier copy (branch
+  `feat/offline-activation-contract`, commit `c7fb0aeab97ae33968c0bc517ad54e3746cea048`): the
+  SHA-256 values below did not move.
 - **Made by** `tests/fixtures/generate_ml_dsa_vectors.py` with Python `cryptography`, an
   implementation independent of the server (aws-lc) and of this SDK (BouncyCastle). ML-DSA signing
   is randomised, so they are **verify-only**: never assert that a signature this repository
