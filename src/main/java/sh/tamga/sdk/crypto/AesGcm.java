@@ -22,6 +22,7 @@ public final class AesGcm {
 
   private static final String TRANSFORMATION = "AES/GCM/NoPadding";
   private static final String KEY_ALGORITHM = "AES";
+  private static final byte[] NO_AAD = new byte[0];
 
   private AesGcm() {
   }
@@ -34,6 +35,18 @@ public final class AesGcm {
    * cipher cryptographically rejected well-formed input.
    */
   public static byte[] open(byte[] key, byte[] nonce, byte[] ciphertext, byte[] tag) {
+    return open(key, nonce, NO_AAD, ciphertext, tag);
+  }
+
+  /**
+   * As {@link #open(byte[], byte[], byte[], byte[])}, additionally authenticating {@code aad}: the
+   * same bytes must have been given to {@link #seal(byte[], byte[], byte[], byte[])}, or the open
+   * fails closed with {@link AuthenticationFailedException}.
+   */
+  public static byte[] open(byte[] key, byte[] nonce, byte[] aad, byte[] ciphertext, byte[] tag) {
+    if (aad == null) {
+      throw new MalformedAesGcmInputException("Associated data must not be null.");
+    }
     if (nonce.length != NONCE_LENGTH || tag.length != TAG_LENGTH) {
       throw new MalformedAesGcmInputException(
           "Nonce must be " + NONCE_LENGTH + " bytes and tag must be " + TAG_LENGTH + " bytes.");
@@ -43,6 +56,7 @@ public final class AesGcm {
       Cipher cipher = Cipher.getInstance(TRANSFORMATION);
       cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, KEY_ALGORITHM), new GCMParameterSpec(
           TAG_LENGTH * Byte.SIZE, nonce));
+      cipher.updateAAD(aad);
       return cipher.doFinal(ciphertextAndTag);
     } catch (AEADBadTagException e) {
       throw new AuthenticationFailedException(
@@ -57,6 +71,17 @@ public final class AesGcm {
    * Encrypts and authenticates a plaintext, producing ciphertext and a separate authentication tag.
    */
   public static SealedData seal(byte[] key, byte[] nonce, byte[] plaintext) {
+    return seal(key, nonce, NO_AAD, plaintext);
+  }
+
+  /**
+   * As {@link #seal(byte[], byte[], byte[])}, additionally authenticating {@code aad} without
+   * encrypting it.
+   */
+  public static SealedData seal(byte[] key, byte[] nonce, byte[] aad, byte[] plaintext) {
+    if (aad == null) {
+      throw new MalformedAesGcmInputException("Associated data must not be null.");
+    }
     if (nonce.length != NONCE_LENGTH) {
       throw new MalformedAesGcmInputException("Nonce must be " + NONCE_LENGTH + " bytes.");
     }
@@ -64,6 +89,7 @@ public final class AesGcm {
       Cipher cipher = Cipher.getInstance(TRANSFORMATION);
       cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, KEY_ALGORITHM), new GCMParameterSpec(
           TAG_LENGTH * Byte.SIZE, nonce));
+      cipher.updateAAD(aad);
       byte[] ciphertextAndTag = cipher.doFinal(plaintext);
       int ciphertextLength = ciphertextAndTag.length - TAG_LENGTH;
       byte[] ciphertext = new byte[ciphertextLength];

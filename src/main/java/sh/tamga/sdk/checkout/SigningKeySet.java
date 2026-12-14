@@ -234,6 +234,24 @@ public final class SigningKeySet {
     return false;
   }
 
+  /**
+   * As {@link #verifiesWithAnyKey}, but only keys that are {@linkplain SigningKey#isLive() live}
+   * (status {@code active}, as the server publishes it) may vouch for the signature.
+   *
+   * <p>For a document that must be freshly issued, such as an offline activation bundle being
+   * imported: a retired key still verifies what it signed before the rotation, but it is not one
+   * the server signs new bundles with.
+   */
+  public boolean verifiesWithLiveKey(byte[] message, byte[] signature, MlDsa87.Context context) {
+    for (Entry entry : entries) {
+      if (entry.key().isLive()
+          && MlDsa87.verify(entry.publicKey(), message, signature, context)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** The usable entries, in the order the set holds them. */
   List<Entry> entries() {
     return entries;

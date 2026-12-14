@@ -43,6 +43,10 @@ public final class Hkdf {
   private static final byte[] LICENSE_FILE_KEY_INFO =
       "license-file".getBytes(StandardCharsets.UTF_8);
 
+  /** Load-bearing like the two salts above: it separates the offline state key from file keys. */
+  private static final byte[] OFFLINE_STATE_KEY_SALT =
+      "tamga:offline-state-v1".getBytes(StandardCharsets.UTF_8);
+
   private Hkdf() {
   }
 
@@ -68,6 +72,23 @@ public final class Hkdf {
     byte[] inputKeyingMaterial = licenseKey.getBytes(StandardCharsets.UTF_8);
     return derive(
         inputKeyingMaterial, LICENSE_FILE_KEY_SALT, LICENSE_FILE_KEY_INFO, MACHINE_FILE_KEY_LENGTH);
+  }
+
+  /**
+   * Derives the key that seals the offline-activation state record: HKDF-SHA256 with {@code ikm} =
+   * the license key's raw UTF-8 bytes, {@code salt} = {@code "tamga:offline-state-v1"}, {@code
+   * info} = {@code accountId || 0x00 || productId || 0x00 || fingerprint} (UTF-8), 32-byte output.
+   *
+   * <p>The key is not a cross-SDK format: it only has to be stable for one SDK. It is bound to the
+   * account, the product and the machine so a record copied to another install does not open.
+   */
+  public static byte[] deriveOfflineStateKey(String licenseKey, String accountId,
+      String productId, String fingerprint) {
+    byte[] info = concat(accountId.getBytes(StandardCharsets.UTF_8), new byte[] {0},
+        productId.getBytes(StandardCharsets.UTF_8), new byte[] {0},
+        fingerprint.getBytes(StandardCharsets.UTF_8));
+    return derive(licenseKey.getBytes(StandardCharsets.UTF_8), OFFLINE_STATE_KEY_SALT, info,
+        MACHINE_FILE_KEY_LENGTH);
   }
 
   /**
