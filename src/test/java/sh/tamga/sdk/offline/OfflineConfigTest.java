@@ -80,6 +80,9 @@ class OfflineConfigTest {
   @Test
   void pageBaseUrlMustBeAnHttpOriginWithoutQueryOrFragment() {
     refused(valid().pageBaseUrl("ftp://x"), "pageBaseUrl");
+    refused(valid().pageBaseUrl("mailto:x@example.com"), "pageBaseUrl");
+    assertThat(valid().pageBaseUrl("http://localhost:3000").build().pageBaseUrl())
+        .isEqualTo("http://localhost:3000");
     refused(valid().pageBaseUrl("https://x/?a=1"), "pageBaseUrl");
     refused(valid().pageBaseUrl("https://x/#f"), "pageBaseUrl");
     refused(valid().pageBaseUrl("https://x y"), "pageBaseUrl");

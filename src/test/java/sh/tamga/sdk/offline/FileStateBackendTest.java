@@ -417,6 +417,20 @@ class FileStateBackendTest {
   }
 
   @Test
+  void macAndDarwinFallBackToTheUserHomeAndOtherwiseHaveNoDefault() {
+    java.util.Map<String, String> none = new java.util.HashMap<>();
+    final String userHome = dir.resolve("users-x").toString();
+
+    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Mac OS X", userHome,
+        false)).contains(Paths.get(userHome, "Library", "Application Support", "tamga", "a",
+        "p"));
+    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Darwin", userHome,
+        false)).isPresent();
+    assertThat(FileStateBackend.defaultDirectory("a", "p", none::get, "Mac OS X", "", false))
+        .isEmpty();
+  }
+
+  @Test
   void theDefaultDirectoryEntryPointsAgreeWithEachOther() {
     Optional<Path> directory = FileStateBackend.defaultDirectory("a", "p");
     Optional<FileStateBackend> backend = FileStateBackend.withDefaultDirectory("a", "p");

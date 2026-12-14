@@ -154,4 +154,14 @@ class AesGcmTest {
     assertThatThrownBy(() -> AesGcm.seal(key, nonce, null, new byte[1]))
         .isInstanceOf(AesGcm.MalformedAesGcmInputException.class);
   }
+
+  @Test
+  void openWithAssociatedDataRefusesNullAssociatedData() {
+    byte[] key = new byte[32];
+    byte[] nonce = new byte[12];
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+        () -> AesGcm.open(key, nonce, null, new byte[1], new byte[16]))
+        .isInstanceOf(AesGcm.MalformedAesGcmInputException.class);
+  }
 }

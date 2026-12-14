@@ -101,4 +101,14 @@ class HkdfTest {
     }
     return out.toString();
   }
+
+  @Test
+  void deriveRefusesAnOutputBeyond255HashBlocks() {
+    byte[] key = new byte[32];
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+        () -> Hkdf.derive(key, new byte[0], new byte[0], 255 * 32 + 1))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(Hkdf.derive(key, new byte[0], new byte[0], 255 * 32)).hasSize(255 * 32);
+  }
 }
