@@ -862,5 +862,13 @@ API's offline activation plan and its normative amendments (A1-A32). Facts that 
   `exclusive` again (a backend need not be re-entrant: `OfflineActivatorNestedLockTest` uses one
   that is not, and `FileStateBackend.exclusive` throws `IllegalStateException` on re-entry), and `verifyInstalled` reports an installed bundle replaced twice in one call as a
   retryable `STATE_BACKEND` ("call again"), never `STATE_MISSING`.
+- **A bundle import voids that machine's receipts (A40).** `importBundleLocked` removes every
+  pending deactivation receipt whose `machineId` equals the bundle's, inside the import's
+  own `exclusive` section, never by calling a helper that locks again. A test that keeps several
+  receipts outstanding must give each install its own machine id (`Fixture.installOnMachine`).
+- **The default state file is `offline-state-java-v1.bin`** (`FileStateBackend.FILE_NAME`; one name
+  per SDK, A43). The key derivation and AAD are unchanged. The lock file keeps its name.
+- **Local build failures are `OFFLINE_REQUEST_TOO_LARGE` (over 1536 bytes) or
+  `OFFLINE_CONFIG_INVALID` (A47), never the server's `OFFLINE_REQUEST_INVALID`.**
 - **Never write a `\uXXXX` escape in a test** (checkstyle `AvoidEscapedUnicodeCharacters`): use
   `Character.toChars` helpers.

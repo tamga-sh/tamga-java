@@ -501,7 +501,14 @@ public final class TamgaClient {
     return Machine.fromResourceNode(root.get("data"));
   }
 
-  /** Deletes a machine, freeing its seat. */
+  /**
+   * Deletes a machine, freeing its seat.
+   *
+   * <p>With a licence-key credential this is a seat handback, and a policy's {@code
+   * max_transfers_per_year} can refuse it: a {@link TamgaApiException} whose {@code code()} is
+   * {@code TRANSFER_LIMIT_EXCEEDED} (HTTP 422). The failure is not caught here; the seat stays in
+   * use.
+   */
   public void deleteMachine(String machineId) {
     transport.deleteNoContent(Arrays.asList("machines", machineId));
   }
