@@ -31,6 +31,7 @@ class FileStateBackendProcessTest {
     public static void main(String[] args) throws IOException {
       FileStateBackend backend = FileStateBackend.inDirectory(Paths.get(args[0]));
       backend.exclusive(() -> {
+        System.out.println("a banner line before the marker");
         System.out.println(LOCKED);
         System.out.flush();
         try {
@@ -51,17 +52,28 @@ class FileStateBackendProcessTest {
   private Process fork() throws IOException {
     String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
     return new ProcessBuilder(Arrays.asList(java, "-cp", System.getProperty("java.class.path"),
-        Holder.class.getName(), dir.toString())).redirectErrorStream(true).start();
+        Holder.class.getName(), dir.toString()))
+        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+  }
+
+  /** Stdout lines before the marker (a JVM banner, say) are skipped; the end of stdout is not. */
+  private static boolean readUntilLocked(BufferedReader out) throws IOException {
+    String line = out.readLine();
+    while (line != null) {
+      if (LOCKED.equals(line)) {
+        return true;
+      }
+      line = out.readLine();
+    }
+    return false;
   }
 
   @Test
   void anotherProcessHoldingTheLockExcludesUsUntilItReleases() throws Exception {
     Process child = fork();
-    try {
-      BufferedReader out = new BufferedReader(
-          new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
-      String first = assertTimeoutPreemptively(BOUND, out::readLine);
-      assertThat(first).isEqualTo(LOCKED);
+    try (BufferedReader out = new BufferedReader(
+        new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+      assertThat(assertTimeoutPreemptively(BOUND, () -> readUntilLocked(out))).isTrue();
       FileStateBackend ours = FileStateBackend.withLockSettings(dir, 400, 10,
           java.nio.channels.FileChannel::tryLock);
 
