@@ -417,6 +417,33 @@ class FileStateBackendTest {
   }
 
   @Test
+  void stateFileOverTheCapIsCorrupt() throws IOException {
+    FileStateBackend backend = FileStateBackend.inDirectory(dir);
+    Files.write(backend.path(), new byte[FileStateBackend.MAX_STATE_BYTES + 1]);
+
+    assertThatThrownBy(backend::load)
+        .isInstanceOf(StateBackend.CorruptStateException.class)
+        .hasMessageContaining("2 MiB");
+  }
+
+  @Test
+  void theTempSweepLeavesForeignAndRecentFilesAlone() throws IOException {
+    Path foreign = Files.write(dir.resolve("notes.txt"), new byte[] {1});
+    final Path recent = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "abc"
+        + FileStateBackend.TEMP_SUFFIX), new byte[] {1});
+    Path old = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "def"
+        + FileStateBackend.TEMP_SUFFIX), new byte[] {1});
+    Files.setLastModifiedTime(old, FileTime.fromMillis(0));
+
+    FileStateBackend.sweepStaleTempFiles(dir, System.currentTimeMillis());
+
+    assertThat(foreign).exists();
+    assertThat(recent).exists();
+    assertThat(old).doesNotExist();
+    FileStateBackend.sweepStaleTempFiles(dir.resolve("missing"), System.currentTimeMillis());
+  }
+
+  @Test
   void macAndDarwinFallBackToTheUserHomeAndOtherwiseHaveNoDefault() {
     java.util.Map<String, String> none = new java.util.HashMap<>();
     final String userHome = dir.resolve("users-x").toString();

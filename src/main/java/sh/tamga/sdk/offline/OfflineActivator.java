@@ -479,13 +479,6 @@ public final class OfflineActivator {
     }
   }
 
-  private void exclusiveVoid(Runnable body) {
-    exclusive(() -> {
-      body.run();
-      return null;
-    });
-  }
-
   /**
    * Raises the high-water mark on a freshly loaded record. The record the verification read may be
    * out of date by now (another process deactivated, renewed or imported meanwhile), and writing

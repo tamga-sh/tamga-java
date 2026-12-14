@@ -111,4 +111,53 @@ class OfflineActivatorEdgeTest {
       this.text = builder.build();
     }
   }
+
+  @Test
+  void timeArithmeticSaturatesAtTheEndsOfTheLongRange() {
+    Fixture fx = new Fixture();
+    fx.install();
+    fx.activator.createDeactivationReceipt();
+    StateRecord record = fx.sealer().open(fx.state.snapshot());
+    record.receipts.set(0, new StateRecord.Receipt(record.receipts.get(0).jti, "n", "d", -5L,
+        record.receipts.get(0).text, record.receipts.get(0).licenseId,
+        record.receipts.get(0).machineId));
+    fx.state.set(fx.sealer().seal(record));
+
+    fx.clock.set(Long.MAX_VALUE - 3);
+    assertThat(fx.activator.pendingReceipts().get(0).createdAt()).isEqualTo(Long.MAX_VALUE - 3);
+
+    Fixture other = new Fixture();
+    other.install();
+    other.clock.set(Long.MAX_VALUE - 5);
+    assertThatThrownBy(() -> other.activator.verifyInstalled())
+        .isInstanceOf(TamgaCheckoutException.class);
+  }
+
+  @Test
+  void descriptionsNeverCarrySecretsAndNameTheState() {
+    Fixture fx = new Fixture();
+    OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+    VerifiedOffline verified = fx.activator.importBundle(fx.bundleFor(request).build());
+    DeactivationReceipt receipt = fx.activator.createDeactivationReceipt();
+
+    assertThat(verified.toString()).startsWith("VerifiedOffline{").doesNotContain(Fixture.KEY);
+    assertThat(verified.machine()).isNotNull();
+    assertThat(verified.bundle().toString()).startsWith("BundleInfo{");
+    assertThat(receipt.toString()).startsWith("DeactivationReceipt{");
+    assertThat(fx.activator.status().toString()).startsWith("OfflineStatus{");
+    assertThat(fx.activator.toString()).doesNotContain(Fixture.KEY);
+  }
+
+  @Test
+  void bundleBuilderCustomisationsReachTheBundle() {
+    Fixture fx = new Fixture();
+    OfflineRequest request = fx.activator.createRequest(RequestKind.ACTIVATE);
+    String jti = "01936f3e-0000-7000-8000-00000000f123";
+
+    VerifiedOffline verified = fx.activator.importBundle(
+        fx.bundleFor(request).jti(jti).kid("custom-kid").licenseKey(Fixture.KEY).build());
+
+    assertThat(verified.bundle().jti()).isEqualTo(jti);
+    assertThat(verified.bundle().keyId()).isEqualTo("custom-kid");
+  }
 }
