@@ -329,4 +329,23 @@ class FileStateBackendHardeningTest {
     assertThatThrownBy(vanishing::load).isInstanceOf(IOException.class)
         .isNotInstanceOf(StateBackend.CorruptStateException.class).hasMessage("gone");
   }
+
+  @Test
+  void sweepLeavesNamesThatOnlyHalfMatchAndTempNamedDirectories() throws IOException {
+    Path prefixOnly = Files.write(dir.resolve(FileStateBackend.TEMP_PREFIX + "x.other"),
+        new byte[] {1});
+    Path suffixOnly = Files.write(dir.resolve("foreign" + FileStateBackend.TEMP_SUFFIX),
+        new byte[] {1});
+    Path directory = Files.createDirectory(dir.resolve(FileStateBackend.TEMP_PREFIX + "d"
+        + FileStateBackend.TEMP_SUFFIX));
+    for (Path entry : new Path[] {prefixOnly, suffixOnly, directory}) {
+      Files.setLastModifiedTime(entry, java.nio.file.attribute.FileTime.fromMillis(0));
+    }
+
+    FileStateBackend.sweepStaleTempFiles(dir, System.currentTimeMillis());
+
+    assertThat(prefixOnly).exists();
+    assertThat(suffixOnly).exists();
+    assertThat(directory).exists();
+  }
 }
