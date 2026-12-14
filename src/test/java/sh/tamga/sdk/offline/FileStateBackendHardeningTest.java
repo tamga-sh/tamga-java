@@ -207,4 +207,53 @@ class FileStateBackendHardeningTest {
     assertThatThrownBy(() -> backend.readCapped(new UnderReporting(content, 10)))
         .isInstanceOf(StateBackend.CorruptStateException.class);
   }
+
+  @Test
+  void regularStateFileThatFailsToOpenIsBackendErrorNotCorruption() throws IOException {
+    FileStateBackend seed = FileStateBackend.inDirectory(dir);
+    seed.store(new byte[] {1, 2, 3});
+    FileStateBackend flaky = FileStateBackend.withOpener(dir, path -> {
+      throw new IOException("Input/output error");
+    });
+
+    assertThatThrownBy(flaky::load).isInstanceOf(IOException.class)
+        .isNotInstanceOf(StateBackend.CorruptStateException.class)
+        .hasMessageContaining("Input/output");
+    assertThat(seed.load()).containsExactly(1, 2, 3);
+  }
+
+  @Test
+  void stateFileFailingToOpenBecauseSwappedForDirectoryIsCorruption()
+      throws IOException {
+    FileStateBackend seed = FileStateBackend.inDirectory(dir);
+    seed.store(new byte[] {1});
+    FileStateBackend swapped = FileStateBackend.withOpener(dir, path -> {
+      Files.delete(path);
+      Files.createDirectory(path);
+      throw new IOException("Is a directory");
+    });
+
+    assertThatThrownBy(swapped::load).isInstanceOf(StateBackend.CorruptStateException.class);
+  }
+
+  @Test
+  void activatorReportsUnopenableRegularStateFileAsBackendNotTampered()
+      throws IOException {
+    Fixture seeded = new Fixture(FileStateBackend.inDirectory(dir), true);
+    seeded.activator.createRequest(RequestKind.ACTIVATE);
+    FileStateBackend flaky = FileStateBackend.withOpener(dir, path -> {
+      throw new IOException("Input/output error");
+    });
+    OfflineActivator activator = new OfflineActivator(seeded.config(flaky,
+        sh.tamga.sdk.testing.TestKeySets.active(seeded.signer)).build());
+
+    assertThatThrownBy(activator::status).isInstanceOf(OfflineException.class)
+        .extracting(e -> ((OfflineException) e).code())
+        .isEqualTo(OfflineException.Code.STATE_BACKEND);
+    assertThatThrownBy(() -> activator.createRequest(RequestKind.ACTIVATE))
+        .isInstanceOf(OfflineException.class)
+        .extracting(e -> ((OfflineException) e).code())
+        .isEqualTo(OfflineException.Code.STATE_BACKEND);
+    assertThat(seeded.activator.pendingRequest()).isPresent();
+  }
 }

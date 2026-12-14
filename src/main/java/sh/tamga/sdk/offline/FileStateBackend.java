@@ -103,6 +103,15 @@ public final class FileStateBackend implements StateBackend {
     FileLock tryOnce(FileChannel channel) throws IOException;
   }
 
+  /** Opens the state file for reading; a seam so a test can make a regular file fail to open. */
+  interface StateOpener {
+    SeekableByteChannel open(Path path) throws IOException;
+  }
+
+  private static final StateOpener NO_FOLLOW_OPENER = path -> Files.newByteChannel(path,
+      StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+
+  private final StateOpener opener;
   private final Path directory;
   private final Path path;
   private final Path lockPath;
@@ -111,7 +120,8 @@ public final class FileStateBackend implements StateBackend {
   private final LockAttempt lockAttempt;
 
   private FileStateBackend(Path directory, long lockWaitMillis, long lockPollMillis,
-      LockAttempt lockAttempt) {
+      LockAttempt lockAttempt, StateOpener opener) {
+    this.opener = opener;
     this.directory = directory.toAbsolutePath();
     this.path = this.directory.resolve(FILE_NAME);
     this.lockPath = this.directory.resolve(LOCK_NAME);
@@ -122,7 +132,13 @@ public final class FileStateBackend implements StateBackend {
 
   static FileStateBackend withLockSettings(Path directory, long lockWaitMillis,
       long lockPollMillis, LockAttempt lockAttempt) {
-    return new FileStateBackend(directory, lockWaitMillis, lockPollMillis, lockAttempt);
+    return new FileStateBackend(directory, lockWaitMillis, lockPollMillis, lockAttempt,
+        NO_FOLLOW_OPENER);
+  }
+
+  static FileStateBackend withOpener(Path directory, StateOpener opener) {
+    return new FileStateBackend(directory, LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS,
+        FileChannel::tryLock, opener);
   }
 
   /**
@@ -131,7 +147,7 @@ public final class FileStateBackend implements StateBackend {
    */
   public static FileStateBackend inDirectory(Path directory) {
     return new FileStateBackend(directory, LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS,
-        FileChannel::tryLock);
+        FileChannel::tryLock, NO_FOLLOW_OPENER);
   }
 
   /**
@@ -224,8 +240,7 @@ public final class FileStateBackend implements StateBackend {
     if (inspected != null && !inspected.isRegularFile()) {
       throw new CorruptStateException(path + ": " + describe(inspected));
     }
-    try (SeekableByteChannel channel = Files.newByteChannel(path, StandardOpenOption.READ,
-        LinkOption.NOFOLLOW_LINKS)) {
+    try (SeekableByteChannel channel = opener.open(path)) {
       if (channel.size() > MAX_STATE_BYTES) {
         throw new CorruptStateException(path + ": the state file is larger than 2 MiB");
       }
@@ -236,7 +251,10 @@ public final class FileStateBackend implements StateBackend {
       throw e;
     } catch (IOException e) {
       // O_NOFOLLOW reports a link swapped in after the inspection as an I/O error, and reading a
-      // directory swapped in fails: classify by what is at the path now.
+      // directory swapped in fails: classify by what is at the path now. Only an entry confirmed
+      // not to be a regular file is corrupt state; a regular file that fails to open (a flaky
+      // network mount) is a backend error, since "corrupt" invites the recovery that overwrites
+      // the installed bundle and the receipts.
       BasicFileAttributes now = attributesOrNull();
       if (now != null && !now.isRegularFile()) {
         throw new CorruptStateException(path + ": " + describe(now));
