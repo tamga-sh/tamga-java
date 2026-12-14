@@ -48,32 +48,73 @@ class OfflineActivatorHardeningTest {
     // takes the lock to persist the high-water mark.
     backend.beforeNextExclusive = other::createDeactivationReceipt;
 
-    fx.activator.verifyInstalled();
+    // A34: the call must not report success for a bundle that is gone by the time it writes.
+    assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_REVOKED));
 
     StateRecord stored = fx.sealer().open(backend.inner.snapshot());
     assertThat(stored.installed).isNull();
     assertThat(stored.tombstones).containsExactly(jti);
     assertThat(stored.receipts).hasSize(1);
-    assertThat(stored.highWater).isEqualTo(Fixture.START + 120);
+    assertThat(stored.highWater).isEqualTo(Fixture.START);
     assertThat(other.receiptOutstanding()).isTrue();
   }
 
   @Test
-  void receiptDatedInTheFutureIsMadeFreshWhenShown() {
-    Fixture fx = new Fixture();
+  void verifyInstalledNeverCreatesARecordFromNothing() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
     fx.install();
-    DeactivationReceipt first = fx.activator.createDeactivationReceipt();
+    fx.activator.verifyInstalled();
+    fx.clock.addAndGet(120);
+    backend.beforeNextExclusive = () -> backend.inner.set(null);
 
-    fx.clock.set(Fixture.START - 300);
-    assertThat(fx.activator.pendingReceipts().get(0).request().text())
+    assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.STATE_MISSING));
+
+    assertThat(backend.inner.snapshot()).isNull();
+  }
+
+  @Test
+  void verifyInstalledRefusesABundleHandedBackAndReplacedUnderTheLock() {
+    HookBackend backend = new HookBackend();
+    Fixture fx = new Fixture(backend, true);
+    OfflineActivator other = new OfflineActivator(fx.config(backend,
+        sh.tamga.sdk.testing.TestKeySets.active(fx.signer)).build());
+    fx.install();
+    fx.activator.verifyInstalled();
+    fx.clock.addAndGet(120);
+    backend.beforeNextExclusive = () -> {
+      other.createDeactivationReceipt();
+      OfflineRequest request = other.createRequest(RequestKind.ACTIVATE);
+      other.importBundle(fx.bundleFor(request).build());
+    };
+
+    assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
+        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.BUNDLE_REVOKED));
+  }
+
+  @Test
+  void receiptDatedAheadOfTheTrustedTimeIsMadeFreshWhenShown() {
+    Fixture kept = new Fixture();
+    kept.install();
+    kept.clock.set(Fixture.START + 300);
+    DeactivationReceipt first = kept.activator.createDeactivationReceipt();
+    kept.clock.set(Fixture.START);
+    assertThat(kept.activator.pendingReceipts().get(0).request().text())
         .isEqualTo(first.request().text());
-    fx.clock.set(Fixture.START - 301);
 
-    DeactivationReceipt fresh = fx.activator.pendingReceipts().get(0);
+    Fixture ahead = new Fixture();
+    ahead.install();
+    ahead.clock.set(Fixture.START + 301);
+    DeactivationReceipt old = ahead.activator.createDeactivationReceipt();
+    ahead.clock.set(Fixture.START);
 
-    assertThat(fresh.jti()).isEqualTo(first.jti());
-    assertThat(fresh.createdAt()).isEqualTo(Fixture.START - 301);
-    assertThat(fresh.request().nonce()).isNotEqualTo(first.request().nonce());
+    DeactivationReceipt fresh = ahead.activator.pendingReceipts().get(0);
+
+    assertThat(fresh.jti()).isEqualTo(old.jti());
+    assertThat(fresh.createdAt()).isEqualTo(Fixture.START);
+    assertThat(fresh.request().nonce()).isNotEqualTo(old.request().nonce());
   }
 
   private static String padded(String bundle, int padding) throws Exception {
