@@ -52,7 +52,7 @@ class OfflineActivatorFlowTest {
     Fixture fx = new Fixture();
 
     assertThatThrownBy(() -> fx.activator.createRequest(RequestKind.DEACTIVATE))
-        .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.INVALID_REQUEST));
+        .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.CONFIG_INVALID));
     assertThatThrownBy(() -> fx.activator.createRequest(RequestKind.RENEW))
         .satisfies(e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.STATE_MISSING));
     assertThatThrownBy(() -> fx.activator.createRequest(null))

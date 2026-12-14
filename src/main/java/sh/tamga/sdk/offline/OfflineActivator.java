@@ -82,7 +82,8 @@ public final class OfflineActivator {
    *
    * @param kind {@code ACTIVATE} or {@code RENEW}
    * @param machine what to tell the page about this device; may be {@code null}
-   * @throws OfflineException {@code INVALID_REQUEST} for a request the server would refuse
+   * @throws OfflineException {@code CONFIG_INVALID} for a field the server would refuse,
+   *     {@code REQUEST_TOO_LARGE} for a request over 1536 bytes
    */
   public OfflineRequest createRequest(RequestKind kind, MachineInfo machine) {
     if (kind == null || kind == RequestKind.DEACTIVATE) {
