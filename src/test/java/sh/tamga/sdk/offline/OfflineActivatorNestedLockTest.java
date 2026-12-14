@@ -1,0 +1,103 @@
+package sh.tamga.sdk.offline;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import sh.tamga.sdk.testing.TestKeySets;
+
+/** A36c: a path that holds the state lock never takes it a second time on its own account. */
+class OfflineActivatorNestedLockTest {
+
+  private static final long EIGHT_DAYS = 8L * 24 * 60 * 60;
+  private static final Duration BOUND = Duration.ofSeconds(2);
+
+  /** A real file backend whose lock sections first run a hook while the lock is held. */
+  private static final class InsideLockHook implements StateBackend {
+    private final FileStateBackend inner;
+    private Runnable hook;
+
+    InsideLockHook(FileStateBackend inner) {
+      this.inner = inner;
+    }
+
+    @Override
+    public byte[] load() throws IOException {
+      return inner.load();
+    }
+
+    @Override
+    public void store(byte[] sealedRecord) throws IOException {
+      inner.store(sealedRecord);
+    }
+
+    @Override
+    public <T> T exclusive(Critical<T> action) throws IOException {
+      return inner.exclusive(() -> {
+        Runnable once = hook;
+        hook = null;
+        if (once != null) {
+          once.run();
+        }
+        return action.run();
+      });
+    }
+  }
+
+  /** A stale receipt, a seat installed again, and a second activator on the same directory. */
+  private static final class Scenario {
+    final InsideLockHook backend;
+    final Fixture fx;
+    final OfflineActivator other;
+
+    Scenario(Path dir) {
+      this.backend = new InsideLockHook(FileStateBackend.inDirectory(dir));
+      this.fx = new Fixture(backend, true);
+      this.other = new OfflineActivator(fx.config(FileStateBackend.inDirectory(dir),
+          TestKeySets.active(fx.signer)).build());
+      fx.install();
+      fx.activator.createDeactivationReceipt();
+      fx.clock.addAndGet(EIGHT_DAYS);
+      fx.install();
+    }
+  }
+
+  @Test
+  void handingBackAfterConcurrentHandBackOfStaleReceiptDoesNotStall(@TempDir Path dir) {
+    Scenario s = new Scenario(dir);
+    s.backend.hook = s.other::createDeactivationReceipt;
+
+    DeactivationReceipt receipt = assertTimeoutPreemptively(BOUND,
+        () -> s.fx.activator.createDeactivationReceipt());
+
+    assertThat(receipt.jti()).isNotEmpty();
+    assertThat(s.fx.activator.pendingReceipts()).hasSizeGreaterThanOrEqualTo(2);
+  }
+
+  @Test
+  void listingStaleReceiptsInsideAnotherLockHolderDoesNotStall(@TempDir Path dir) {
+    Scenario s = new Scenario(dir);
+    s.backend.hook = s.other::createDeactivationReceipt;
+
+    int listed = assertTimeoutPreemptively(BOUND,
+        () -> s.fx.activator.pendingReceipts().size());
+
+    assertThat(listed).isPositive();
+  }
+
+  @Test
+  void showingTheLastReceiptAfterTheSeatWasHandedBackElsewhereDoesNotStall(@TempDir Path dir) {
+    Scenario s = new Scenario(dir);
+    s.other.createDeactivationReceipt();
+    s.fx.clock.addAndGet(EIGHT_DAYS);
+
+    DeactivationReceipt receipt = assertTimeoutPreemptively(BOUND,
+        () -> s.fx.activator.createDeactivationReceipt());
+
+    assertThat(receipt.createdAt()).isEqualTo(Fixture.START + 2 * EIGHT_DAYS);
+  }
+}
