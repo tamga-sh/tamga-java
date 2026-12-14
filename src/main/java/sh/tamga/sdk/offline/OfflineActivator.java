@@ -168,7 +168,9 @@ public final class OfflineActivator {
    * it would silently weaken the rollback protection.
    *
    * @throws OfflineException {@code STATE_MISSING}, {@code STATE_TAMPERED}, {@code CLOCK_ROLLBACK}
-   *     and the other offline failures
+   *     and the other offline failures; a backend failure, including the installed bundle being
+   *     replaced twice during one call ("the offline state changed again"), is a retryable
+   *     {@code STATE_BACKEND}, never {@code STATE_MISSING}
    * @throws TamgaCheckoutException when a file no longer verifies (expired, suspended, ...)
    */
   public VerifiedOffline verifyInstalled() {
@@ -181,7 +183,8 @@ public final class OfflineActivator {
         verified = verifyInstalledPass();
       }
       if (verified == null) {
-        throw OfflineException.of(OfflineException.Code.STATE_MISSING);
+        throw new OfflineException(OfflineException.Code.STATE_BACKEND,
+            "The offline state changed again; call again.");
       }
       return verified;
     }

@@ -121,7 +121,10 @@ class OfflineActivatorHardeningTest {
     };
 
     assertThatThrownBy(() -> fx.activator.verifyInstalled()).satisfies(
-        e -> assertThat(codeOf(e)).isEqualTo(OfflineException.Code.STATE_MISSING));
+        e -> {
+          assertThat(codeOf(e)).isEqualTo(OfflineException.Code.STATE_BACKEND);
+          assertThat(e).hasMessageContaining("call again");
+        });
     assertThat(renewals.get()).isEqualTo(2);
   }
 
