@@ -217,13 +217,30 @@ class OfflineActivatorHardeningTest {
   }
 
   @Test
+  void keyListedTwiceInOneListIsRefusedNamingTheList() {
+    TestSigningKey key = TestSigningKey.generate();
+    TestSigningKey other = TestSigningKey.generate();
+
+    assertThatThrownBy(() -> SigningKeySet.ofPublicKeys(
+        Arrays.asList(key.publicKeyBase64(), key.publicKeyBase64()),
+        Arrays.asList(other.publicKeyBase64())))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(key.keyId()).hasMessageContaining("twice as active");
+    assertThatThrownBy(() -> SigningKeySet.ofPublicKeys(Arrays.asList(key.publicKeyBase64()),
+        Arrays.asList(other.publicKeyBase64(), other.publicKeyBase64())))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(other.keyId()).hasMessageContaining("twice as retired")
+        .hasMessageNotContaining("both");
+  }
+
+  @Test
   void keyListedAsBothActiveAndRetiredIsRefused() {
     TestSigningKey key = TestSigningKey.generate();
 
     assertThatThrownBy(() -> SigningKeySet.ofPublicKeys(Arrays.asList(key.publicKeyBase64()),
         Arrays.asList(key.publicKeyBase64())))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining(key.keyId());
+        .hasMessageContaining(key.keyId()).hasMessageContaining("both active and retired");
   }
 
   @Test

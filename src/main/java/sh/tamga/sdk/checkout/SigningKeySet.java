@@ -4,7 +4,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import sh.tamga.sdk.crypto.MlDsa87;
 import sh.tamga.sdk.error.TamgaCheckoutException;
 import sh.tamga.sdk.model.SigningKey;
@@ -140,21 +142,31 @@ public final class SigningKeySet {
    * signed. An offline bundle is imported only if an active key signed it, and an installed one
    * keeps verifying under a retired key.
    *
-   * @throws IllegalArgumentException if a key is listed both as active and as retired: which of
-   *     the two the caller meant is not something to guess for a trust anchor.
+   * @throws IllegalArgumentException if a key is listed twice in one list, or both as active and as
+   *     retired: which of the two the caller meant is not something to guess for a trust anchor.
    */
   public static SigningKeySet ofPublicKeys(Collection<String> active,
       Collection<String> retired) {
     List<Entry> entries = new ArrayList<>(ofPublicKeys(active).entries);
+    Set<String> activeIds = new HashSet<>();
+    for (Entry entry : entries) {
+      if (!activeIds.add(entry.computedKeyId)) {
+        throw new IllegalArgumentException("Signing key " + entry.computedKeyId
+            + " is listed twice as active");
+      }
+    }
+    Set<String> retiredIds = new HashSet<>();
     if (retired != null) {
       for (String publicKey : retired) {
         byte[] decoded = decodeOrThrow(publicKey);
         String keyId = MlDsa87.keyId(decoded);
-        for (Entry activeEntry : entries) {
-          if (activeEntry.computedKeyId.equals(keyId)) {
-            throw new IllegalArgumentException("Signing key " + keyId
-                + " is listed as both active and retired");
-          }
+        if (activeIds.contains(keyId)) {
+          throw new IllegalArgumentException("Signing key " + keyId
+              + " is listed as both active and retired");
+        }
+        if (!retiredIds.add(keyId)) {
+          throw new IllegalArgumentException("Signing key " + keyId
+              + " is listed twice as retired");
         }
         entries.add(new Entry(SigningKey.retiredMlDsa87(keyId, publicKey), decoded, keyId));
       }
