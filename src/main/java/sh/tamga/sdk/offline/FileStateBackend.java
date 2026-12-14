@@ -287,11 +287,7 @@ public final class FileStateBackend implements StateBackend {
    */
   @Override
   public void store(byte[] sealedRecord) throws IOException {
-    BasicFileAttributes existing = attributesOrNull();
-    if (existing != null && !existing.isRegularFile() && !existing.isSymbolicLink()) {
-      throw new IOException(path + ": " + describe(existing)
-          + "; the SDK never deletes it, remove it by hand and retry");
-    }
+    requireReplaceable();
     Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
     sweepStaleTempFiles(directory, System.currentTimeMillis());
     byte[] suffix = new byte[8];
@@ -301,6 +297,7 @@ public final class FileStateBackend implements StateBackend {
       writeSynced(temp, sealedRecord);
       retryTransient(RENAME_ATTEMPTS, RENAME_RETRY_DELAY_MILLIS,
           FileStateBackend::isTransientRenameFailure, () -> {
+            requireReplaceable();
             Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE);
             return null;
           });
@@ -309,6 +306,15 @@ public final class FileStateBackend implements StateBackend {
       throw e;
     }
     syncDirectory(directory);
+  }
+
+  /** A directory or other non-regular entry at the state path is never replaced or deleted. */
+  private void requireReplaceable() throws IOException {
+    BasicFileAttributes existing = attributesOrNull();
+    if (existing != null && !existing.isRegularFile() && !existing.isSymbolicLink()) {
+      throw new IOException(path + ": " + describe(existing)
+          + "; the SDK never deletes it, remove it by hand and retry");
+    }
   }
 
   /**
