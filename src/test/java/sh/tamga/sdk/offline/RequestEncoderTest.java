@@ -168,7 +168,7 @@ class RequestEncoderTest {
       }
       built++;
     }
-    assertThat(built).isEqualTo(13);
+    assertThat(built).isEqualTo(14);
   }
 
   /** The invalid vectors whose fault is in a member a builder is given, not in the framing. */
