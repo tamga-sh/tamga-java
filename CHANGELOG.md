@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.10.0](https://github.com/tamga-sh/tamga-java/compare/v1.9.1...v1.10.0) (2026-12-15)
+
+
+### Features
+
+* add offline activation ([8b438d8](https://github.com/tamga-sh/tamga-java/commit/8b438d8dcdba9658cda0a800206e66731d3e9f6d))
+
+
+### Bug Fixes
+
+* offline activation G-INT follow-ups (A39-A45, A47) ([#88](https://github.com/tamga-sh/tamga-java/issues/88)) ([c3762a0](https://github.com/tamga-sh/tamga-java/commit/c3762a08d66e32120bb5d190cf83dca02edb97df))
+
 ## [1.9.1](https://github.com/tamga-sh/tamga-java/compare/v1.9.0...v1.9.1) (2026-12-11)
 
 
