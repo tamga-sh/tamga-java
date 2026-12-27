@@ -185,6 +185,9 @@ public final class HeartbeatScheduler implements AutoCloseable {
   private final String machineId;
   private final Duration interval;
   private final BiConsumer<Machine, Throwable> onTick;
+  private final HeartbeatSequence sequence;
+  private final BiConsumer<Machine, HeartbeatSequenceStatus> onSequenceNotOk;
+
   /**
    * Guards {@link #executor}, which is the single source of truth for whether this scheduler is
    * running.
@@ -195,8 +198,6 @@ public final class HeartbeatScheduler implements AutoCloseable {
    * behind that no later {@code stop()} could ever reach. One lock over one field removes the
    * window rather than narrowing it.
    */
-  private final HeartbeatSequence sequence;
-  private final BiConsumer<Machine, HeartbeatSequenceStatus> onSequenceNotOk;
   private final Object lifecycleLock = new Object();
 
   private ScheduledExecutorService executor;

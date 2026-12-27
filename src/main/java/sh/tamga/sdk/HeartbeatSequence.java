@@ -9,8 +9,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * copies of one installation fall out of step and are noticed.
  *
  * <p>The latest value is stored with the {@link InstallationIdentity} before the ping returns. The
- * boot nonce sent with it is random per process and is never stored. Pings through one instance run
- * one at a time, so two of them never present the same value by accident.
+ * boot nonce sent with it is random per process and is never stored. A ping holds the store's lock
+ * from reading the value to storing the new one, so pings never present the same value by accident,
+ * in this process or in another one that shares the store.
  */
 public final class HeartbeatSequence {
 
@@ -36,12 +37,7 @@ public final class HeartbeatSequence {
     return gate;
   }
 
-  /** The value to present for {@code machineId}: {@code null} before its first ping. */
-  String valueFor(String machineId) {
-    return identity.sequenceFor(machineId);
-  }
-
-  void save(String machineId, String value) {
-    identity.saveSequence(machineId, value);
+  InstallationIdentity identity() {
+    return identity;
   }
 }

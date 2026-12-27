@@ -946,28 +946,34 @@ public final class TamgaClient {
     if (sequence == null) {
       throw new NullPointerException("sequence");
     }
+    // Queues this object's pings ahead of the store's lock, which not every backend can queue on.
     ReentrantLock gate = sequence.gate();
     gate.lock();
     try {
-      Map<String, Object> meta = new LinkedHashMap<>();
-      meta.put("sequence", sequence.valueFor(machineId));
-      meta.put("boot", HeartbeatSequence.BOOT);
-      Map<String, Object> body = new LinkedHashMap<>();
-      body.put("meta", meta);
-      JsonNode root = transport.postJson(
-          Arrays.asList("machines", machineId, "actions", "ping-heartbeat"), body);
-      Machine machine = Machine.fromResourceNode(root.get("data"));
-      JsonNode answer = root.path("meta");
-      String next = answer.path("sequence").textValue();
-      if (next != null) {
-        sequence.save(machineId, next);
-      }
-      String status = answer.path("sequence_status").textValue();
-      return new HeartbeatPing(machine,
-          status == null ? null : HeartbeatSequenceStatus.of(status));
+      InstallationIdentity identity = sequence.identity();
+      return identity.locked(() -> pingLocked(machineId, identity));
     } finally {
       gate.unlock();
     }
+  }
+
+  private HeartbeatPing pingLocked(String machineId, InstallationIdentity identity) {
+    Map<String, Object> meta = new LinkedHashMap<>();
+    meta.put("sequence", identity.sequenceFor(machineId));
+    meta.put("boot", HeartbeatSequence.BOOT);
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("meta", meta);
+    JsonNode root = transport.postJson(
+        Arrays.asList("machines", machineId, "actions", "ping-heartbeat"), body);
+    Machine machine = Machine.fromResourceNode(root.get("data"));
+    JsonNode answer = root.path("meta");
+    String next = answer.path("sequence").textValue();
+    if (next != null) {
+      identity.saveSequence(machineId, next);
+    }
+    String status = answer.path("sequence_status").textValue();
+    return new HeartbeatPing(machine,
+        status == null ? null : HeartbeatSequenceStatus.of(status));
   }
 
   /**

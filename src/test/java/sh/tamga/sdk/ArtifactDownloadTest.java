@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
@@ -217,5 +219,53 @@ class ArtifactDownloadTest {
     assertThatThrownBy(
         () -> client.downloadArtifactToFile("art-1", dir.resolve("missing").resolve("a")))
         .isInstanceOf(UncheckedIOException.class);
+  }
+
+  @Test
+  void interruptedDownloadLeavesNoPartialFile(@TempDir Path dir) throws Exception {
+    enqueueArtifact((long) BODY.length, sha256Hex());
+    storage.enqueue(new MockResponse.Builder()
+        .code(200)
+        .body(new String(BODY, StandardCharsets.UTF_8))
+        .throttleBody(2, 200, TimeUnit.MILLISECONDS)
+        .build());
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread download = new Thread(() -> {
+      try {
+        client.downloadArtifactToFile("art-1", dir.resolve("app.bin"));
+      } catch (RuntimeException e) {
+        failure.set(e);
+      }
+    });
+    download.start();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (listing(dir) == 0 && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertThat(listing(dir)).isEqualTo(1);
+
+    download.interrupt();
+    download.join(10_000);
+
+    assertThat(failure.get()).isNotNull();
+    assertThat(listing(dir)).isZero();
+  }
+
+  @Test
+  void storageGetsNoEnvironmentHeaderEither() throws Exception {
+    TamgaClient staging = TamgaClient.builder("acct-123")
+        .host(api.url("/").toString())
+        .auth(AuthTransport.licenseKey("lic-abc"))
+        .environment("staging")
+        .build();
+    enqueueArtifact((long) BODY.length, sha256Hex());
+    enqueueBytes(200);
+
+    staging.downloadArtifact("art-1", new ByteArrayOutputStream());
+
+    assertThat(api.takeRequest().getHeaders().get("Tamga-Environment")).isEqualTo("staging");
+    RecordedRequest request = storage.takeRequest();
+    assertThat(request.getHeaders().get("Tamga-Environment")).isNull();
+    assertThat(request.getHeaders().get("Authorization")).isNull();
   }
 }

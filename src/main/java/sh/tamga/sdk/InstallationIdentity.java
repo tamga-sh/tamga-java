@@ -26,6 +26,11 @@ import sh.tamga.sdk.offline.StateBackend;
  * server can notice a clone). Activate with
  * {@code CreateMachineOptions.ofInstallation(...)} and ping with {@link #heartbeatSequence()}.
  *
+ * <p>One record keeps a sequence per machine (the 16 most recently pinged). Create <b>one identity
+ * object per process</b>. Several processes may share an identity only through shared storage whose
+ * {@link StateBackend#exclusive} really excludes the others: each ping holds it from reading the
+ * sequence to storing the new one. Copies of the record are what the server detects.
+ *
  * <p>The storage is the offline activator's {@link StateBackend} interface, but it must be a
  * <b>separate store</b> from the activator's: each keeps one record of its own format. For a file,
  * use {@code FileStateBackend.forInstallationIdentity(directory)}. Whoever can copy the record can
@@ -33,7 +38,8 @@ import sh.tamga.sdk.offline.StateBackend;
  */
 public final class InstallationIdentity {
 
-  private static final int MAX_RECORD_BYTES = 4096;
+  private static final int MAX_RECORD_BYTES = 8192;
+  private static final int MAX_MACHINES = 16;
   private static final Pattern UUID_TEXT = Pattern.compile(
       "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -68,7 +74,7 @@ public final class InstallationIdentity {
         return parse(blob).installationId;
       }
       String created = newInstallationId();
-      store(storage, new Stored(created, null, null));
+      store(storage, new Stored(created, new LinkedHashMap<>()));
       return created;
     });
     return new InstallationIdentity(storage, id);
@@ -103,22 +109,41 @@ public final class InstallationIdentity {
     return heartbeatSequence;
   }
 
-  /** The stored sequence for {@code machineId}, or {@code null} when none is kept for it. */
-  String sequenceFor(String machineId) {
-    Stored stored = exclusive(storage, this::read);
-    return machineId.equals(stored.machineId) ? stored.sequence : null;
+  /** Runs {@code body} holding the store's lock. */
+  <T> T locked(Supplier<T> body) {
+    return exclusive(storage, body);
   }
 
+  /** The stored sequence for {@code machineId}, or {@code null}. Call inside {@link #locked}. */
+  String sequenceFor(String machineId) {
+    return read().sequences.get(machineId);
+  }
+
+  /** Stores a machine's sequence. Call inside {@link #locked}. */
   void saveSequence(String machineId, String sequence) {
-    exclusive(storage, () -> {
-      read();
-      store(storage, new Stored(installationId, machineId, sequence));
-      return null;
-    });
+    Map<String, String> sequences = read().sequences;
+    // Re-inserted at the end, so the entry dropped at the cap is the least recently pinged one.
+    sequences.remove(machineId);
+    sequences.put(machineId, sequence);
+    if (sequences.size() > MAX_MACHINES) {
+      sequences.remove(sequences.keySet().iterator().next());
+    }
+    try {
+      store(storage, new Stored(installationId, sequences));
+    } catch (UncheckedIOException e) {
+      throw new TamgaInstallationIdentityException(
+          "The installation identity storage failed.", e.getCause());
+    }
   }
 
   private Stored read() {
-    byte[] blob = load(storage);
+    byte[] blob;
+    try {
+      blob = load(storage);
+    } catch (UncheckedIOException e) {
+      throw new TamgaInstallationIdentityException(
+          "The installation identity storage failed.", e.getCause());
+    }
     if (blob == null) {
       throw new TamgaInstallationIdentityException("The stored installation identity is gone.");
     }
@@ -151,9 +176,8 @@ public final class InstallationIdentity {
     Map<String, Object> record = new LinkedHashMap<>();
     record.put("v", 1);
     record.put("installation_id", stored.installationId);
-    if (stored.machineId != null && stored.sequence != null) {
-      record.put("machine_id", stored.machineId);
-      record.put("sequence", stored.sequence);
+    if (!stored.sequences.isEmpty()) {
+      record.put("machines", stored.sequences);
     }
     try {
       storage.store(TamgaJsonMapper.instance().writeValueAsBytes(record));
@@ -174,8 +198,14 @@ public final class InstallationIdentity {
           || !UUID_TEXT.matcher(id.asText()).matches()) {
         throw new TamgaInstallationIdentityException(damaged);
       }
-      return new Stored(id.asText(), root.path("machine_id").textValue(),
-          root.path("sequence").textValue());
+      Map<String, String> sequences = new LinkedHashMap<>();
+      // The single-pair form written before the record kept one sequence per machine.
+      if (root.hasNonNull("machine_id") && root.hasNonNull("sequence")) {
+        sequences.put(root.get("machine_id").asText(), root.get("sequence").asText());
+      }
+      root.path("machines").fields()
+          .forEachRemaining(entry -> sequences.put(entry.getKey(), entry.getValue().asText()));
+      return new Stored(id.asText(), sequences);
     } catch (IOException e) {
       throw new TamgaInstallationIdentityException(damaged, e);
     }
@@ -192,13 +222,11 @@ public final class InstallationIdentity {
 
   private static final class Stored {
     private final String installationId;
-    private final String machineId;
-    private final String sequence;
+    private final Map<String, String> sequences;
 
-    private Stored(String installationId, String machineId, String sequence) {
+    private Stored(String installationId, Map<String, String> sequences) {
       this.installationId = installationId;
-      this.machineId = machineId;
-      this.sequence = sequence;
+      this.sequences = sequences;
     }
   }
 }

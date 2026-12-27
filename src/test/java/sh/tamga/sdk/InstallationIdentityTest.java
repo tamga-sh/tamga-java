@@ -10,6 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import okio.ByteString;
@@ -299,5 +302,112 @@ class InstallationIdentityTest {
       assertThatThrownBy(() -> TamgaClient.builder("acct-123").environment(value))
           .isInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  @Test
+  void eachMachineKeepsItsOwnSequence() throws Exception {
+    InstallationIdentity identity = InstallationIdentity.loadOrCreate(new MemoryStateBackend());
+    for (String value : new String[] {"s1", "t1", "s2", "t2"}) {
+      enqueueMachine(meta(value, "OK"));
+    }
+    for (String machine : new String[] {"mach-1", "mach-2", "mach-1", "mach-2"}) {
+      client.pingHeartbeatWithSequence(machine, identity.heartbeatSequence());
+    }
+
+    sentMeta();
+    sentMeta();
+    assertThat(sentMeta().get("sequence").asText()).isEqualTo("s1");
+    assertThat(sentMeta().get("sequence").asText()).isEqualTo("t1");
+  }
+
+  @Test
+  void recordWithOnePairIsStillRead() throws Exception {
+    MemoryStateBackend storage = new MemoryStateBackend();
+    storage.set(("{\"v\":1,\"installation_id\":\"" + ID
+        + "\",\"machine_id\":\"mach-1\",\"sequence\":\"old\"}")
+        .getBytes(StandardCharsets.UTF_8));
+    enqueueMachine(meta("new", "OK"));
+
+    client.pingHeartbeatWithSequence("mach-1",
+        InstallationIdentity.loadOrCreate(storage).heartbeatSequence());
+
+    assertThat(sentMeta().get("sequence").asText()).isEqualTo("old");
+  }
+
+  @Test
+  void failedSavePresentsTheOldValueNextAndRecoversOnDuplicate() throws Exception {
+    AtomicBoolean failWrites = new AtomicBoolean();
+    MemoryStateBackend memory = new MemoryStateBackend();
+    StateBackend flaky = new StateBackend() {
+      @Override
+      public byte[] load() {
+        return memory.load();
+      }
+
+      @Override
+      public void store(byte[] record) throws IOException {
+        if (failWrites.get()) {
+          throw new IOException("read only");
+        }
+        memory.store(record);
+      }
+    };
+    final InstallationIdentity identity = InstallationIdentity.loadOrCreate(flaky);
+    enqueueMachine(meta("s1", "ENROLLED"));
+    enqueueMachine(meta("s2", "OK"));
+    enqueueMachine(meta("s2", "DUPLICATE"));
+    enqueueMachine(meta("s3", "OK"));
+    client.pingHeartbeatWithSequence("mach-1", identity.heartbeatSequence());
+
+    failWrites.set(true);
+    assertThatThrownBy(
+        () -> client.pingHeartbeatWithSequence("mach-1", identity.heartbeatSequence()))
+        .isInstanceOf(TamgaInstallationIdentityException.class)
+        .hasCauseInstanceOf(IOException.class);
+    failWrites.set(false);
+    HeartbeatPing recovered =
+        client.pingHeartbeatWithSequence("mach-1", identity.heartbeatSequence());
+    client.pingHeartbeatWithSequence("mach-1", identity.heartbeatSequence());
+
+    assertThat(recovered.sequenceStatus()).isEqualTo(HeartbeatSequenceStatus.DUPLICATE);
+    sentMeta();
+    sentMeta();
+    assertThat(sentMeta().get("sequence").asText()).isEqualTo("s1");
+    assertThat(sentMeta().get("sequence").asText()).isEqualTo("s2");
+  }
+
+  @Test
+  void pingWaitsForTheStoresLock(@TempDir Path dir) throws Exception {
+    final InstallationIdentity identity =
+        InstallationIdentity.loadOrCreate(FileStateBackend.forInstallationIdentity(dir));
+    CountDownLatch held = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread other = new Thread(() -> {
+      try {
+        FileStateBackend.forInstallationIdentity(dir).exclusive(() -> {
+          held.countDown();
+          try {
+            return release.await(30, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+      } catch (IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+    });
+    other.start();
+    assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+    enqueueMachine(meta("s1", "ENROLLED"));
+    Thread ping = new Thread(
+        () -> client.pingHeartbeatWithSequence("mach-1", identity.heartbeatSequence()));
+    ping.start();
+
+    Thread.sleep(300);
+    assertThat(server.getRequestCount()).isZero();
+    release.countDown();
+    ping.join(10_000);
+    other.join(10_000);
+    assertThat(server.getRequestCount()).isEqualTo(1);
   }
 }

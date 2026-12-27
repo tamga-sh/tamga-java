@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,8 +107,11 @@ final class ArtifactFetcher {
     boolean moved = false;
     try {
       ArtifactDownload result;
-      try (OutputStream out = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW)) {
-        result = fetch(artifact, digest, out);
+      try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE_NEW,
+          StandardOpenOption.WRITE)) {
+        result = fetch(artifact, digest, Channels.newOutputStream(channel));
+        // On disk before the rename, so a crash cannot leave the target name on an empty file.
+        channel.force(true);
       }
       move(temp, absolute);
       moved = true;

@@ -75,6 +75,8 @@ public final class FileStateBackend implements StateBackend {
   static final String TEMP_PREFIX = "." + FILE_NAME + ".";
   static final String IDENTITY_FILE_NAME = "installation-identity-java-v1.bin";
   static final String IDENTITY_LOCK_NAME = "installation-identity.lock";
+  /** A heartbeat holds the identity lock across its request, retries included. */
+  static final long IDENTITY_LOCK_WAIT_MILLIS = 120_000L;
   static final String TEMP_SUFFIX = ".tmp";
   /** A real record is a few kilobytes (it holds one bundle); this is generous. */
   static final int MAX_STATE_BYTES = 2 * 1024 * 1024;
@@ -175,7 +177,7 @@ public final class FileStateBackend implements StateBackend {
    */
   public static FileStateBackend forInstallationIdentity(Path directory) {
     return new FileStateBackend(directory, IDENTITY_FILE_NAME, IDENTITY_LOCK_NAME,
-        LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS, FileChannel::tryLock, NO_FOLLOW_OPENER);
+        IDENTITY_LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS, FileChannel::tryLock, NO_FOLLOW_OPENER);
   }
 
   /**
