@@ -5,7 +5,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import sh.tamga.sdk.error.TamgaInstallationIdentityException;
 import sh.tamga.sdk.model.HeartbeatPing;
 import sh.tamga.sdk.model.HeartbeatSequenceStatus;
 import sh.tamga.sdk.model.HeartbeatStatus;
@@ -289,17 +291,42 @@ public final class HeartbeatScheduler implements AutoCloseable {
   void tick() {
     Machine machine = null;
     Throwable failure = null;
+    AtomicBoolean answered = new AtomicBoolean();
     try {
       if (sequence == null) {
         machine = client.pingHeartbeat(machineId);
       } else {
-        HeartbeatPing ping = client.pingHeartbeatWithSequence(machineId, sequence);
+        HeartbeatPing ping = client.pingHeartbeatWithSequence(machineId, sequence, answered);
         machine = ping.machine();
         notifyNotOk(ping);
       }
+    } catch (TamgaInstallationIdentityException e) {
+      if (onTick != null && !answered.get()) {
+        // Nothing was sent because the identity could not be used: report it, then keep the
+        // machine alive with a plain ping.
+        report(null, e);
+        pingWithoutSequence();
+        return;
+      }
+      failure = e;
     } catch (RuntimeException e) {
       failure = e;
     }
+    report(machine, failure);
+  }
+
+  private void pingWithoutSequence() {
+    Machine machine = null;
+    Throwable failure = null;
+    try {
+      machine = client.pingHeartbeat(machineId);
+    } catch (RuntimeException e) {
+      failure = e;
+    }
+    report(machine, failure);
+  }
+
+  private void report(Machine machine, Throwable failure) {
     if (onTick != null) {
       try {
         onTick.accept(machine, failure);
@@ -389,7 +416,9 @@ public final class HeartbeatScheduler implements AutoCloseable {
 
     /**
      * Sends the heartbeat sequence with every ping ({@link
-     * TamgaClient#pingHeartbeatWithSequence}). {@code null}, the default, pings without one.
+     * TamgaClient#pingHeartbeatWithSequence}). {@code null}, the default, pings without one. When
+     * the identity cannot be read or locked and there is an {@link #onTick} callback, it gets the
+     * error and the machine is then pinged without a sequence.
      */
     public Builder sequence(HeartbeatSequence value) {
       this.sequence = value;

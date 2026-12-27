@@ -924,7 +924,9 @@ heartbeat.start();
   store of its own. A damaged record is never silently replaced.
 - **The heartbeat sequence.** The server hands out an opaque value on every ping and the SDK stores
   it before the call returns. `ENROLLED` is the normal first answer, and `DUPLICATE` is normal after
-  a lost response or a failed save. Without `.sequence(...)`, heartbeats are unchanged.
+  a lost response or a failed save. If the identity cannot be read or locked, a scheduler with an
+  `onTick` callback reports the error to it and then pings without a sequence, so the machine stays
+  alive. Without `.sequence(...)`, heartbeats are unchanged.
 - **Clone detection.** A restart alone is not a clone signal. What the server counts is a
   *conflict*: a `DUPLICATE` or `REGRESSED` value presented by a process other than the one that
   advanced it, which is what a second copy of the record does. The first conflict marks the machine

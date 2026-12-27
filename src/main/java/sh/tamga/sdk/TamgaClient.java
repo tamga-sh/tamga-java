@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import okhttp3.HttpUrl;
@@ -943,6 +944,12 @@ public final class TamgaClient {
    *     be read or written
    */
   public HeartbeatPing pingHeartbeatWithSequence(String machineId, HeartbeatSequence sequence) {
+    return pingHeartbeatWithSequence(machineId, sequence, new AtomicBoolean());
+  }
+
+  /** As the public method; {@code answered} is set once the server has answered the ping. */
+  HeartbeatPing pingHeartbeatWithSequence(String machineId, HeartbeatSequence sequence,
+      AtomicBoolean answered) {
     if (sequence == null) {
       throw new NullPointerException("sequence");
     }
@@ -951,13 +958,14 @@ public final class TamgaClient {
     gate.lock();
     try {
       InstallationIdentity identity = sequence.identity();
-      return identity.locked(() -> pingLocked(machineId, identity));
+      return identity.locked(() -> pingLocked(machineId, identity, answered));
     } finally {
       gate.unlock();
     }
   }
 
-  private HeartbeatPing pingLocked(String machineId, InstallationIdentity identity) {
+  private HeartbeatPing pingLocked(String machineId, InstallationIdentity identity,
+      AtomicBoolean answered) {
     Map<String, Object> meta = new LinkedHashMap<>();
     meta.put("sequence", identity.sequenceFor(machineId));
     meta.put("boot", HeartbeatSequence.BOOT);
@@ -965,6 +973,7 @@ public final class TamgaClient {
     body.put("meta", meta);
     JsonNode root = transport.postJson(
         Arrays.asList("machines", machineId, "actions", "ping-heartbeat"), body);
+    answered.set(true);
     Machine machine = Machine.fromResourceNode(root.get("data"));
     JsonNode answer = root.path("meta");
     String next = answer.path("sequence").textValue();

@@ -410,4 +410,24 @@ class InstallationIdentityTest {
     other.join(10_000);
     assertThat(server.getRequestCount()).isEqualTo(1);
   }
+
+  @Test
+  void schedulerStillPingsWhenTheIdentityCannotBeRead() throws Exception {
+    MemoryStateBackend storage = new MemoryStateBackend();
+    final InstallationIdentity identity = InstallationIdentity.loadOrCreate(storage);
+    storage.set("damaged".getBytes(StandardCharsets.UTF_8));
+    List<String> events = new ArrayList<>();
+    HeartbeatScheduler scheduler = HeartbeatScheduler.builder(client, "mach-1")
+        .sequence(identity.heartbeatSequence())
+        .onTick((machine, failure) -> events.add(
+            failure == null ? "pinged" : failure.getClass().getSimpleName()))
+        .build();
+    enqueueMachine(null);
+
+    scheduler.tick();
+
+    assertThat(events).containsExactly("TamgaInstallationIdentityException", "pinged");
+    ByteString body = server.takeRequest().getBody();
+    assertThat(body == null || body.size() == 0).isTrue();
+  }
 }
