@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import sh.tamga.sdk.error.TamgaInstallationIdentityException;
+import sh.tamga.sdk.fingerprint.FingerprintMetadata;
 import sh.tamga.sdk.model.CreateMachineOptions;
 import sh.tamga.sdk.model.HeartbeatPing;
 import sh.tamga.sdk.model.HeartbeatSequenceStatus;
@@ -98,7 +100,7 @@ class InstallationIdentityTest {
   @Test
   void damagedRecordIsNeverOverwritten() {
     for (String damaged : new String[] {"", "junk", "[]", "{\"v\":2}",
-        "{\"v\":1,\"installation_id\":\"nope\"}", "x".repeat(5000)}) {
+        "{\"v\":1,\"installation_id\":\"nope\"}", "x".repeat(9000)}) {
       MemoryStateBackend storage = new MemoryStateBackend();
       storage.set(damaged.getBytes(StandardCharsets.UTF_8));
 
@@ -429,5 +431,111 @@ class InstallationIdentityTest {
     assertThat(events).containsExactly("TamgaInstallationIdentityException", "pinged");
     ByteString body = server.takeRequest().getBody();
     assertThat(body == null || body.size() == 0).isTrue();
+  }
+
+  @Test
+  void missingArgumentsAreRefused() {
+    assertThatThrownBy(() -> InstallationIdentity.loadOrCreate(null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> InstallationIdentity.fingerprintOf(null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> InstallationIdentity.fingerprintOf(""))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> CreateMachineOptions.ofInstallation(null, "lic-1"))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> client.pingHeartbeatWithSequence("mach-1", null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> FingerprintMetadata.mergeInstallation(Map.of("fingerprint", "x")))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(FingerprintMetadata.mergeInstallation(null)).containsKey("fingerprint");
+    // A null environment is the default, not an invalid value.
+    TamgaClient.builder("acct-123").environment(null);
+    assertThat(FingerprintMetadata.mergeInstallation(Map.of("team", "a")))
+        .containsKeys("team", "fingerprint");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
+  void onlyTheMostRecentlyPingedMachinesAreKept() {
+    InstallationIdentity identity = InstallationIdentity.loadOrCreate(new MemoryStateBackend());
+
+    identity.locked(() -> {
+      for (int i = 0; i <= 16; i++) {
+        identity.saveSequence("mach-" + i, "seq-" + i);
+      }
+      assertThat(identity.sequenceFor("mach-0")).isNull();
+      assertThat(identity.sequenceFor("mach-1")).isEqualTo("seq-1");
+      assertThat(identity.sequenceFor("mach-16")).isEqualTo("seq-16");
+      return null;
+    });
+  }
+
+  @Test
+  void incompleteRecordsAreReadOrRefused() {
+    MemoryStateBackend storage = new MemoryStateBackend();
+    storage.set(("{\"v\":1,\"installation_id\":\"" + ID + "\",\"machine_id\":\"mach-1\"}")
+        .getBytes(StandardCharsets.UTF_8));
+    InstallationIdentity identity = InstallationIdentity.loadOrCreate(storage);
+    assertThat(identity.locked(() -> identity.sequenceFor("mach-1"))).isNull();
+
+    for (String damaged : new String[] {"{\"v\":1,\"installation_id\":5}",
+        "{\"v\":1}"}) {
+      storage.set(damaged.getBytes(StandardCharsets.UTF_8));
+      assertThatThrownBy(() -> InstallationIdentity.loadOrCreate(storage))
+          .isInstanceOf(TamgaInstallationIdentityException.class);
+    }
+  }
+
+  @Test
+  void schedulerReportsStatusAndFailedSaveWithoutPingingAgain() {
+    MemoryStateBackend memory = new MemoryStateBackend();
+    AtomicBoolean readOnly = new AtomicBoolean();
+    final AtomicBoolean unreadable = new AtomicBoolean();
+    StateBackend storage = new StateBackend() {
+      @Override
+      public byte[] load() throws IOException {
+        if (unreadable.get()) {
+          throw new IOException("unreadable");
+        }
+        return memory.load();
+      }
+
+      @Override
+      public void store(byte[] record) throws IOException {
+        if (readOnly.get()) {
+          throw new IOException("read only");
+        }
+        memory.store(record);
+      }
+    };
+    InstallationIdentity identity = InstallationIdentity.loadOrCreate(storage);
+    final List<HeartbeatSequenceStatus> statuses = new ArrayList<>();
+    final List<Throwable> failures = new ArrayList<>();
+    final HeartbeatScheduler.Builder builder = HeartbeatScheduler.builder(client, "mach-1")
+        .sequence(identity.heartbeatSequence())
+        .onTick((machine, failure) -> failures.add(failure));
+    enqueueMachine(meta("s1", "DUPLICATE"));
+    enqueueMachine(meta("s2", "DUPLICATE"));
+    enqueueMachine(meta("s3", "OK"));
+
+    builder.build().tick();
+    builder.onSequenceNotOk((machine, status) -> statuses.add(status)).build().tick();
+    readOnly.set(true);
+    builder.build().tick();
+
+    assertThat(statuses).containsExactly(HeartbeatSequenceStatus.DUPLICATE);
+    assertThat(failures).hasSize(3);
+    assertThat(failures.get(2)).isInstanceOf(TamgaInstallationIdentityException.class);
+    assertThat(server.getRequestCount()).isEqualTo(3);
+
+    // Without a callback an unusable identity sends nothing at all.
+    unreadable.set(true);
+    HeartbeatScheduler.builder(client, "mach-1")
+        .sequence(identity.heartbeatSequence())
+        .build()
+        .tick();
+    assertThat(server.getRequestCount()).isEqualTo(3);
+    assertThatThrownBy(() -> identity.locked(() -> identity.sequenceFor("mach-1")))
+        .isInstanceOf(TamgaInstallationIdentityException.class);
   }
 }

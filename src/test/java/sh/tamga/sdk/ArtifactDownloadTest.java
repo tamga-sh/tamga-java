@@ -268,4 +268,39 @@ class ArtifactDownloadTest {
     assertThat(request.getHeaders().get("Tamga-Environment")).isNull();
     assertThat(request.getHeaders().get("Authorization")).isNull();
   }
+
+  @Test
+  void artifactWithoutPublishedValuesIsDeliveredUnverified() {
+    for (String checksum : new String[] {null, ""}) {
+      assertThat(download(null, checksum).toByteArray()).isEqualTo(BODY);
+    }
+  }
+
+  @Test
+  void paddedHexIsNotAchecksum() {
+    enqueueArtifact((long) BODY.length, "ab==");
+
+    assertThatThrownBy(() -> client.downloadArtifact("art-1", new ByteArrayOutputStream()))
+        .isInstanceOfSatisfying(TamgaArtifactIntegrityException.class,
+            e -> assertThat(e.failure()).isEqualTo(Failure.UNSUPPORTED_CHECKSUM));
+  }
+
+  @Test
+  void unreachableStorageIsTransportFailureWithoutTheUrl() {
+    enqueueArtifact((long) BODY.length, sha256Hex());
+    storage.close();
+
+    assertThatThrownBy(() -> client.downloadArtifact("art-1", new ByteArrayOutputStream()))
+        .isInstanceOf(TamgaTransportException.class)
+        .hasMessageNotContaining("sig=");
+  }
+
+  @Test
+  void destinationIsRequired() {
+    assertThatThrownBy(() -> client.downloadArtifact("art-1", null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> client.downloadArtifactToFile("art-1", null))
+        .isInstanceOf(NullPointerException.class);
+    assertThat(api.getRequestCount()).isZero();
+  }
 }
