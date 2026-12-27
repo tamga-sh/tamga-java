@@ -13,6 +13,9 @@ endpoint, and enum value comes from it — is the Tamga API protocol specificati
 throughout this file by that name. It is maintained privately and is not linkable from public
 documentation.
 
+**Java baseline: 11** (`options.release = 11`); JDK 17 is only the build toolchain and the lower CI
+leg.
+
 **Current state: complete.** `crypto/` (AES-256-GCM, HKDF-SHA256, ML-DSA-87),
 `checkout/` (`LicenseFile`, `MachineFile`), `proof/` (`OfflineProofV3`), and the HTTP surface (`TamgaClient`'s 31 endpoint methods, `Transport`,
 `AuthTransport`'s seven forms, the JSON:API error model, the entitlement cache, both heartbeat
@@ -305,8 +308,8 @@ source doc for the full set, including analytics/EE items that don't touch this 
   three expiration strategies an expired license still authenticates and validate reports
   `EXPIRED`). All three, plus the four create-time limit codes and `TOO_MANY_PROCESSES`, are
   mapped to their own `TamgaApiException` subclasses.
-- **19 of 24 `ValidationCode` values are reachable, and the scope story has changed twice over.**
-  Model all 24 with lenient/unknown-value decoding (`@JsonEnumDefaultValue` on `UNKNOWN`), but
+- **20 of 25 `ValidationCode` values are reachable, and the scope story has changed twice over.**
+  Model all 25 (`CLONE_DETECTED` needs a fingerprint-scoped validation and `clone_response = RESTRICT`) with lenient/unknown-value decoding (`@JsonEnumDefaultValue` on `UNKNOWN`), but
   don't build UI/UX around the 5 that are declared and never emitted (`BANNED`,
   `COMPONENTS_SCOPE_MISMATCH`, `CHECKSUM_SCOPE_MISMATCH`, `VERSION_SCOPE_MISMATCH`, and
   `NOT_FOUND`, which surfaces as an HTTP 404 instead of this code). `HEARTBEAT_NOT_STARTED`/

@@ -922,12 +922,24 @@ heartbeat.start();
   restart is a new machine. `FileStateBackend.forInstallationIdentity` uses its own file, so it can
   share a directory with the offline activator; with your own `StateBackend`, give the identity a
   store of its own. A damaged record is never silently replaced.
-- **The heartbeat sequence** notices a copied installation: the server advances an opaque value on
-  every ping, the SDK stores it before the call returns, and a second copy presenting an old value is
-  reported (`DUPLICATE`, `REGRESSED`, `UNKNOWN`). `ENROLLED` is the normal first answer. Without
-  `.sequence(...)`, heartbeats are unchanged.
-- **Replicas** that share one volume share one identity and will report each other as copies. Give
-  each replica its own storage (and its own seat), or license them as below.
+- **The heartbeat sequence.** The server hands out an opaque value on every ping and the SDK stores
+  it before the call returns. `ENROLLED` is the normal first answer, and `DUPLICATE` is normal after
+  a lost response or a failed save. Without `.sequence(...)`, heartbeats are unchanged.
+- **Clone detection.** A restart alone is not a clone signal. What the server counts is a
+  *conflict*: a `DUPLICATE` or `REGRESSED` value presented by a process other than the one that
+  advanced it, which is what a second copy of the record does. The first conflict marks the machine
+  `SUSPECTED`, sustained conflicts make it `CONFIRMED`; `SUSPECTED` clears by itself after the
+  policy's grace period. A validation reports `CLONE_DETECTED` only when it is scoped to the
+  machine's fingerprint and the policy's `clone_response` is `RESTRICT`. With a license key,
+  deleting a `CONFIRMED` machine is refused (`409 CLONE_STATUS_LOCKED`).
+- **Sharing one identity.** Create one `InstallationIdentity` per process. Several processes may
+  share an identity **only through shared storage whose lock works across them**: each ping holds
+  `StateBackend.exclusive` while it reads the value, pings and stores the new one.
+  `FileStateBackend` locks across processes on a local file system; a network file system with
+  unreliable locks does not qualify, and neither does a custom backend that keeps the default,
+  unlocked `exclusive`. Copies of the record (a cloned volume, an image with a stored identity baked
+  in, a restored snapshot) are what gets detected.
+- **Replicas** that should each take a seat need an identity each.
 - **Stateless workloads** that need no per-machine seat can skip activation and validate the license
   key at start and periodically. Where a seat per running replica is wanted, activate a lease on
   start, heartbeat it, and let a policy with `require_heartbeat` cull the dead ones; deactivate on a
@@ -1462,7 +1474,7 @@ boundaries, not oversights.
   (this SDK used to state it did not, and never read it — a machine file consequently verified
   forever), but the server never re-checks an already-issued offline file, so the `ttl` you
   requested at checkout is only as binding as the client that reads it.
-- **5 of the 23 `ValidationCode` values are unreachable.** All 23 are modelled for
+- **5 of the 24 `ValidationCode` values are unreachable.** All 24 are modelled for
   forward-compatibility, and `ValidationCode.reachable()` reports which. Do not build behaviour on
   an unreachable one. `ENTITLEMENTS_MISSING` and `FINGERPRINT_SCOPE_MISMATCH` moved into the
   reachable set once the server started enforcing those two scope fields, and
