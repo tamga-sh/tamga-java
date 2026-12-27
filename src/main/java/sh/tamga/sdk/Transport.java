@@ -446,7 +446,7 @@ public final class Transport {
           buildRequest(method, segments, query, encodedBody, accept, accountScoped, nonce);
       Response response;
       try {
-        response = httpClient.newCall(request).execute();
+        response = HttpCalls.execute(httpClient.newCall(request)::execute);
       } catch (IOException e) {
         throw new TamgaTransportException("Request to " + path + " failed.", e);
       }

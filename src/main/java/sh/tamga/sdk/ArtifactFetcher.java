@@ -148,7 +148,7 @@ final class ArtifactFetcher {
         // Transparent decompression would check other bytes than the ones that were uploaded.
         .header("Accept-Encoding", "identity")
         .build();
-    try (Response response = client.newCall(request).execute()) {
+    try (Response response = HttpCalls.execute(client.newCall(request)::execute)) {
       if (!response.isSuccessful()) {
         // The URL is never quoted: its query string is a credential.
         throw new TamgaTransportException(
