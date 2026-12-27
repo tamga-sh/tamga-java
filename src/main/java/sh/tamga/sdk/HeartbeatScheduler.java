@@ -6,6 +6,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import sh.tamga.sdk.model.HeartbeatPing;
+import sh.tamga.sdk.model.HeartbeatSequenceStatus;
 import sh.tamga.sdk.model.HeartbeatStatus;
 import sh.tamga.sdk.model.Machine;
 import sh.tamga.sdk.model.Policy;
@@ -193,12 +195,17 @@ public final class HeartbeatScheduler implements AutoCloseable {
    * behind that no later {@code stop()} could ever reach. One lock over one field removes the
    * window rather than narrowing it.
    */
+  private final HeartbeatSequence sequence;
+  private final BiConsumer<Machine, HeartbeatSequenceStatus> onSequenceNotOk;
   private final Object lifecycleLock = new Object();
 
   private ScheduledExecutorService executor;
 
   private HeartbeatScheduler(TamgaClient client, String machineId, Duration interval,
-      BiConsumer<Machine, Throwable> onTick) {
+      BiConsumer<Machine, Throwable> onTick, HeartbeatSequence sequence,
+      BiConsumer<Machine, HeartbeatSequenceStatus> onSequenceNotOk) {
+    this.sequence = sequence;
+    this.onSequenceNotOk = onSequenceNotOk;
     this.client = client;
     this.machineId = machineId;
     this.interval = interval;
@@ -282,7 +289,13 @@ public final class HeartbeatScheduler implements AutoCloseable {
     Machine machine = null;
     Throwable failure = null;
     try {
-      machine = client.pingHeartbeat(machineId);
+      if (sequence == null) {
+        machine = client.pingHeartbeat(machineId);
+      } else {
+        HeartbeatPing ping = client.pingHeartbeatWithSequence(machineId, sequence);
+        machine = ping.machine();
+        notifyNotOk(ping);
+      }
     } catch (RuntimeException e) {
       failure = e;
     }
@@ -297,6 +310,18 @@ public final class HeartbeatScheduler implements AutoCloseable {
     }
   }
 
+  private void notifyNotOk(HeartbeatPing ping) {
+    HeartbeatSequenceStatus status = ping.sequenceStatus();
+    if (onSequenceNotOk == null || status == null || status == HeartbeatSequenceStatus.OK) {
+      return;
+    }
+    try {
+      onSequenceNotOk.accept(ping.machine(), status);
+    } catch (RuntimeException ignored) {
+      // As for onTick: a throwing callback must not end the heartbeats.
+    }
+  }
+
   /** Builds a {@link HeartbeatScheduler}. */
   public static final class Builder {
 
@@ -304,6 +329,8 @@ public final class HeartbeatScheduler implements AutoCloseable {
     private final String machineId;
     private Duration interval = DEFAULT_INTERVAL;
     private BiConsumer<Machine, Throwable> onTick;
+    private HeartbeatSequence sequence;
+    private BiConsumer<Machine, HeartbeatSequenceStatus> onSequenceNotOk;
 
     private Builder(TamgaClient client, String machineId) {
       this.client = client;
@@ -359,9 +386,28 @@ public final class HeartbeatScheduler implements AutoCloseable {
       return this;
     }
 
+    /**
+     * Sends the heartbeat sequence with every ping ({@link
+     * TamgaClient#pingHeartbeatWithSequence}). {@code null}, the default, pings without one.
+     */
+    public Builder sequence(HeartbeatSequence value) {
+      this.sequence = value;
+      return this;
+    }
+
+    /**
+     * Called on the timer thread when the server's verdict on the sequence is not {@code OK},
+     * including {@code ENROLLED} on a machine's first ping. Needs {@link #sequence}.
+     */
+    public Builder onSequenceNotOk(BiConsumer<Machine, HeartbeatSequenceStatus> value) {
+      this.onSequenceNotOk = value;
+      return this;
+    }
+
     /** Builds the scheduler. It is not started until {@link HeartbeatScheduler#start()}. */
     public HeartbeatScheduler build() {
-      return new HeartbeatScheduler(client, machineId, interval, onTick);
+      return new HeartbeatScheduler(client, machineId, interval, onTick, sequence,
+          onSequenceNotOk);
     }
   }
 }

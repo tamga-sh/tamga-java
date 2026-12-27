@@ -2,6 +2,7 @@ package sh.tamga.sdk.model;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import sh.tamga.sdk.InstallationIdentity;
 import sh.tamga.sdk.fingerprint.FingerprintMetadata;
 import sh.tamga.sdk.fingerprint.HardwareFingerprint;
 
@@ -36,11 +37,14 @@ public final class CreateMachineOptions {
   private final Map<String, Object> metadata;
   private final HardwareFingerprint detected;
   private final boolean customDescribed;
+  private final boolean installation;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   private CreateMachineOptions(String fingerprint, String licenseId, String name, String ip,
       String hostname, String platform, Integer cores, Long memory, Long disk,
-      Map<String, Object> metadata, HardwareFingerprint detected, boolean customDescribed) {
+      Map<String, Object> metadata, HardwareFingerprint detected, boolean customDescribed,
+      boolean installation) {
+    this.installation = installation;
     this.fingerprint = fingerprint;
     this.licenseId = licenseId;
     this.name = name;
@@ -58,7 +62,7 @@ public final class CreateMachineOptions {
   /** Creates options for the given machine fingerprint and owning license. Both are required. */
   public static CreateMachineOptions of(String fingerprint, String licenseId) {
     return new CreateMachineOptions(fingerprint, licenseId, null, null, null, null, null, null,
-        null, null, null, false);
+        null, null, null, false, false);
   }
 
   /**
@@ -78,56 +82,80 @@ public final class CreateMachineOptions {
       throw new NullPointerException("fingerprint");
     }
     return new CreateMachineOptions(fingerprint.value(), licenseId, null, null, null, null, null,
-        null, null, null, fingerprint, false);
+        null, null, null, fingerprint, false, false);
+  }
+
+  /**
+   * Options for a machine identified by an installation identity, for places without a stable
+   * hardware identifier. The fingerprint is the identity's and {@code metadata.fingerprint} records
+   * its provenance.
+   *
+   * @param identity the identity, from {@code InstallationIdentity.loadOrCreate}
+   * @param licenseId the license to activate on
+   */
+  public static CreateMachineOptions ofInstallation(InstallationIdentity identity,
+      String licenseId) {
+    if (identity == null) {
+      throw new NullPointerException("identity");
+    }
+    return new CreateMachineOptions(identity.fingerprint(), licenseId, null, null, null, null,
+        null, null, null, null, null, false, true);
   }
 
   /** Returns a copy with a display name. */
   public CreateMachineOptions withName(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, value, ip, hostname, platform, cores,
-        memory, disk, metadata, detected, customDescribed);
+        memory, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy with an IP address. */
   public CreateMachineOptions withIp(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, value, hostname, platform, cores,
-        memory, disk, metadata, detected, customDescribed);
+        memory, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy with a hostname. */
   public CreateMachineOptions withHostname(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, value, platform, cores,
-        memory, disk, metadata, detected, customDescribed);
+        memory, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy with a platform identifier. */
   public CreateMachineOptions withPlatform(String value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, value, cores,
-        memory, disk, metadata, detected, customDescribed);
+        memory, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy reporting a core count, which validation checks against the policy limit. */
   public CreateMachineOptions withCores(Integer value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, value,
-        memory, disk, metadata, detected, customDescribed);
+        memory, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy reporting memory in <b>megabytes</b>. Not bytes -- see this class's note. */
   public CreateMachineOptions withMemory(Long value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        value, disk, metadata, detected, customDescribed);
+        value, disk, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy reporting disk in <b>megabytes</b>. Not bytes -- see this class's note. */
   public CreateMachineOptions withDisk(Long value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        memory, value, metadata, detected, customDescribed);
+        memory, value, metadata, detected, customDescribed,
+        installation);
   }
 
   /** Returns a copy carrying arbitrary metadata. */
   public CreateMachineOptions withMetadata(Map<String, Object> value) {
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
         memory, disk, value == null ? null : new LinkedHashMap<>(value), detected,
-        customDescribed);
+        customDescribed, installation);
   }
 
   /**
@@ -149,11 +177,11 @@ public final class CreateMachineOptions {
   public CreateMachineOptions describedForActivation() {
     // Refuse now rather than when the body is rendered, so no request is made first.
     FingerprintMetadata.merge(detected, metadata);
-    if (detected != null || customDescribed) {
+    if (installation || detected != null || customDescribed) {
       return this;
     }
     return new CreateMachineOptions(fingerprint, licenseId, name, ip, hostname, platform, cores,
-        memory, disk, metadata, null, true);
+        memory, disk, metadata, null, true, false);
   }
 
   /** Returns the machine fingerprint. */
@@ -206,6 +234,9 @@ public final class CreateMachineOptions {
   }
 
   private Map<String, Object> requestMetadata() {
+    if (installation) {
+      return FingerprintMetadata.mergeInstallation(metadata);
+    }
     if (detected != null || customDescribed) {
       return FingerprintMetadata.merge(detected, metadata);
     }
