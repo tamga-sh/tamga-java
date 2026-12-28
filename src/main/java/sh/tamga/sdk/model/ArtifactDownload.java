@@ -25,8 +25,8 @@ public final class ArtifactDownload {
   }
 
   /**
-   * Whether a published checksum was compared. {@code false} means the artifact publishes none, so
-   * only its size (when published) was checked.
+   * Whether a published checksum was compared. Always {@code true} for a download made by this
+   * SDK: an artifact without a checksum is refused.
    */
   public boolean checksumVerified() {
     return checksumVerified;

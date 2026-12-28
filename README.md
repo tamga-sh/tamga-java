@@ -248,12 +248,36 @@ them apart, so report the negative case as "nothing available to you", not "you 
 import sh.tamga.sdk.model.UpgradeCheckOptions;
 import sh.tamga.sdk.model.UpgradeCheckResult;
 
+// Without a constraint the server offers patch releases only (~x.y.z).
 UpgradeCheckResult upgrade = client.checkForUpgrade(
-    UpgradeCheckOptions.of(productId, "darwin", "dmg", currentVersion, "stable"));
+    UpgradeCheckOptions.of(productId, "darwin", "dmg", currentVersion, "stable")
+        .withConstraint(">=1.0.0"));
 
 if (upgrade.updateOffered()) {
   offerUpdate(upgrade.release().version());
 }
+```
+
+Send the version without a `v` prefix (`422 INVALID_VERSION`). For container images use the file
+type `oci` and a platform `os[/arch[/variant]]`; `withPackageKey` narrows the check to one package:
+
+```java
+UpgradeCheckResult image = client.checkForUpgrade(
+    UpgradeCheckOptions.of(productId, "linux/amd64", "oci", currentVersion, "stable")
+        .withPackageKey("my-app")
+        .withConstraint(">=1.0.0"));
+```
+
+Listing releases. A license sees only the releases it may reach, and `total()` counts only those:
+
+```java
+import sh.tamga.sdk.model.OffsetPage;
+import sh.tamga.sdk.model.Release;
+import sh.tamga.sdk.model.ReleaseListOptions;
+
+OffsetPage<Release> releases = client.listReleases(
+    ReleaseListOptions.defaults().productId(productId).channel("stable").size(20));
+Release first = client.getRelease(releases.items().get(0).id());
 ```
 
 Fetching the build itself. The upgrade check hands back a release, not bytes; the bytes are its
@@ -268,24 +292,24 @@ import sh.tamga.sdk.model.ListOptions;
 
 for (Artifact artifact : client.listArtifacts(upgrade.release().id(), ListOptions.defaults())
     .items()) {
-  if (!"darwin".equals(artifact.platform())) {
+  if (!"darwin".equals(artifact.platform()) || !"arm64".equals(artifact.arch())
+      || !"UPLOADED".equals(artifact.status())) {
     continue;
   }
   ArtifactDownload download = client.downloadArtifactToFile(
       artifact.id(), Paths.get("update.dmg"), Duration.ofMinutes(30));
-  if (!download.checksumVerified()) {
-    // The artifact publishes no checksum: only its size was compared.
-  }
+  break;
 }
 ```
 
 `downloadArtifactToFile` streams to a temporary file beside the target and moves it into place only
 after the bytes match the published `filesize` and `checksum` (SHA-256, SHA-384 or SHA-512, hex or
-base64). A mismatch, or a checksum this SDK cannot verify, throws
+base64). A mismatch, a missing checksum, or one this SDK cannot verify throws
 `TamgaArtifactIntegrityException`; an existing file at the target is left as it was and no partial
 file stays behind. `downloadArtifact(id, outputStream)` does the same checks into a stream of yours,
-but the bytes are written before the checksum is known, so discard them when it throws. An artifact
-that publishes no checksum is accepted and reported by `checksumVerified()`. A checksum proves the
+but the bytes are written before the checksum is known, so discard them when it throws. A redirect
+from the storage host is an error. A download URL for a license key or an anonymous caller is valid
+for at most 300 seconds; vendor and product tokens may ask for up to a week. A checksum proves the
 bytes are the ones uploaded, not who built them: it comes from the same API as the URL.
 
 The storage request carries no API credential, and drops the interceptors, cookie jar and

@@ -15,7 +15,7 @@ import java.util.List;
  * <table border="1">
  *   <caption>Which listing uses which</caption>
  *   <tr><th>Listing</th><th>Style</th><th>Request</th><th>End-of-list signal</th></tr>
- *   <tr><td>{@code GET /machines}</td><td>offset, this type</td>
+ *   <tr><td>{@code GET /machines}, {@code GET /releases}</td><td>offset, this type</td>
  *       <td>{@code page[number]}, {@code page[size]}</td>
  *       <td>{@code meta.page.totalPages}, sent by the server</td></tr>
  *   <tr><td>{@code GET /machines/{id}/components}</td><td>keyset, {@link Page}</td>

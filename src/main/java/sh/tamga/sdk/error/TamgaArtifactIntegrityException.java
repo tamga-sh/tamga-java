@@ -15,7 +15,9 @@ public final class TamgaArtifactIntegrityException extends RuntimeException {
     /** The digest of the body differs from the published {@code checksum}. */
     CHECKSUM_MISMATCH,
     /** A checksum is published that is not a SHA-256, SHA-384 or SHA-512 digest. */
-    UNSUPPORTED_CHECKSUM
+    UNSUPPORTED_CHECKSUM,
+    /** The artifact publishes no {@code checksum}, so its bytes cannot be verified. */
+    MISSING_CHECKSUM
   }
 
   private final Failure failure;

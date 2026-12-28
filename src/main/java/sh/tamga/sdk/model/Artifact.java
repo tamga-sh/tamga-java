@@ -42,7 +42,10 @@ public final class Artifact {
    */
   public static final Duration MIN_DOWNLOAD_TTL = Duration.ofSeconds(60);
 
-  /** Longest presigned-URL lifetime the server accepts, one week ({@code service.rs:17}). */
+  /**
+   * Longest presigned-URL lifetime the server accepts, one week. A license key or an anonymous
+   * caller is capped at 300 seconds whatever it asks for; vendor and product tokens may use it all.
+   */
   public static final Duration MAX_DOWNLOAD_TTL = Duration.ofSeconds(604_800);
 
   /**
@@ -56,6 +59,7 @@ public final class Artifact {
   public static final Duration DEFAULT_DOWNLOAD_TTL = Duration.ofSeconds(300);
 
   private final String id;
+  private final String releaseId;
   private final String filename;
   private final String filetype;
   private final Long filesize;
@@ -70,10 +74,11 @@ public final class Artifact {
   private final Instant updated;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  private Artifact(String id, String filename, String filetype, Long filesize, String checksum,
-      String platform, String arch, String signature, String status, String redirectUrl,
-      Map<String, Object> metadata, Instant created, Instant updated) {
+  private Artifact(String id, String releaseId, String filename, String filetype, Long filesize,
+      String checksum, String platform, String arch, String signature, String status,
+      String redirectUrl, Map<String, Object> metadata, Instant created, Instant updated) {
     this.id = id;
+    this.releaseId = releaseId;
     this.filename = filename;
     this.filetype = filetype;
     this.filesize = filesize;
@@ -99,6 +104,7 @@ public final class Artifact {
     JsonNode attrs = resource.path("attributes");
     return new Artifact(
         WireNodes.text(resource, "id"),
+        WireNodes.text(attrs, "releaseId"),
         WireNodes.text(attrs, "filename"),
         WireNodes.text(attrs, "filetype"),
         WireNodes.longValue(attrs, "filesize"),
@@ -120,12 +126,20 @@ public final class Artifact {
     return id;
   }
 
+  /** Returns the id of the release the artifact belongs to, or {@code null} if not sent. */
+  public String releaseId() {
+    return releaseId;
+  }
+
   /** Returns the artifact's filename, such as {@code app-1.2.0-x86_64.dmg}. */
   public String filename() {
     return filename;
   }
 
-  /** Returns the artifact's content type, or {@code null} when the upload declared none. */
+  /**
+   * Returns the artifact's file type key, such as {@code bin}, {@code tar.gz} or {@code oci} (not a
+   * MIME type), or {@code null} when the upload declared none.
+   */
   public String filetype() {
     return filetype;
   }

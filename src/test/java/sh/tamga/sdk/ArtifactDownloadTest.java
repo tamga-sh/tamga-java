@@ -134,15 +134,51 @@ class ArtifactDownloadTest {
   }
 
   @Test
-  void theResultSaysWhetherChecksumWasCompared() {
-    enqueueArtifact((long) BODY.length, null);
-    enqueueBytes(200);
+  void artifactWithoutChecksumIsRefusedBeforeAnyByteIsFetched(@TempDir Path dir)
+      throws IOException {
+    for (String checksum : new String[] {null, ""}) {
+      enqueueArtifact((long) BODY.length, checksum);
+      assertThatThrownBy(() -> client.downloadArtifact("art-1", new ByteArrayOutputStream()))
+          .isInstanceOfSatisfying(TamgaArtifactIntegrityException.class,
+              e -> assertThat(e.failure()).isEqualTo(Failure.MISSING_CHECKSUM));
+      enqueueArtifact((long) BODY.length, checksum);
+      assertThatThrownBy(() -> client.downloadArtifactToFile("art-1", dir.resolve("app.bin")))
+          .isInstanceOf(TamgaArtifactIntegrityException.class);
+    }
+    assertThat(storage.getRequestCount()).isZero();
+    assertThat(listing(dir)).isZero();
+  }
 
-    ArtifactDownload result = client.downloadArtifact("art-1", new ByteArrayOutputStream());
+  @Test
+  void redirectFromStorageIsAnErrorAndIsNotFollowed() {
+    for (int status : new int[] {301, 302, 303, 307, 308}) {
+      enqueueArtifact((long) BODY.length, sha256Hex());
+      storage.enqueue(new MockResponse.Builder()
+          .code(status)
+          .addHeader("Location", storage.url("/elsewhere").toString())
+          .build());
+      int before = storage.getRequestCount();
+      assertThatThrownBy(() -> client.downloadArtifact("art-1", new ByteArrayOutputStream()))
+          .isInstanceOf(TamgaTransportException.class)
+          .hasMessageContaining(Integer.toString(status));
+      assertThat(storage.getRequestCount()).isEqualTo(before + 1);
+    }
+  }
 
-    assertThat(result.checksumVerified()).isFalse();
-    assertThat(result.bytesWritten()).isEqualTo(BODY.length);
-    assertThat(result.artifact().filename()).isEqualTo("app.bin");
+  @Test
+  void nullArgumentsAreRejectedByName() {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    assertThatThrownBy(() -> client.downloadArtifact(null, out))
+        .isInstanceOf(NullPointerException.class).hasMessage("artifactId");
+    assertThatThrownBy(() -> client.downloadArtifact("art-1", null))
+        .isInstanceOf(NullPointerException.class).hasMessage("destination");
+    assertThatThrownBy(() -> client.downloadArtifactToFile(null, Path.of("a")))
+        .isInstanceOf(NullPointerException.class).hasMessage("artifactId");
+    assertThatThrownBy(() -> client.downloadArtifactToFile("art-1", null))
+        .isInstanceOf(NullPointerException.class).hasMessage("target");
+    assertThatThrownBy(() -> client.requestArtifactDownload(null))
+        .isInstanceOf(NullPointerException.class).hasMessage("artifactId");
+    assertThat(api.getRequestCount()).isZero();
   }
 
   @Test
@@ -270,10 +306,8 @@ class ArtifactDownloadTest {
   }
 
   @Test
-  void artifactWithoutPublishedValuesIsDeliveredUnverified() {
-    for (String checksum : new String[] {null, ""}) {
-      assertThat(download(null, checksum).toByteArray()).isEqualTo(BODY);
-    }
+  void artifactWithoutPublishedSizeIsVerifiedByChecksumAlone() {
+    assertThat(download(null, sha256Hex()).toByteArray()).isEqualTo(BODY);
   }
 
   @Test
