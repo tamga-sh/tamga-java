@@ -1,6 +1,8 @@
 package sh.tamga.sdk;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.io.OutputStream;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -13,6 +15,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -30,6 +34,7 @@ import sh.tamga.sdk.fingerprint.HardwareFingerprints;
 import sh.tamga.sdk.model.ActivationOptions;
 import sh.tamga.sdk.model.ActivationResult;
 import sh.tamga.sdk.model.Artifact;
+import sh.tamga.sdk.model.ArtifactDownload;
 import sh.tamga.sdk.model.CheckOutOptions;
 import sh.tamga.sdk.model.Component;
 import sh.tamga.sdk.model.CreateComponentOptions;
@@ -37,6 +42,8 @@ import sh.tamga.sdk.model.CreateMachineOptions;
 import sh.tamga.sdk.model.CreateProcessOptions;
 import sh.tamga.sdk.model.Entitlement;
 import sh.tamga.sdk.model.HealthStatus;
+import sh.tamga.sdk.model.HeartbeatPing;
+import sh.tamga.sdk.model.HeartbeatSequenceStatus;
 import sh.tamga.sdk.model.HeartbeatStatus;
 import sh.tamga.sdk.model.License;
 import sh.tamga.sdk.model.ListOptions;
@@ -927,6 +934,58 @@ public final class TamgaClient {
   }
 
   /**
+   * {@link #pingHeartbeat} carrying the heartbeat sequence: sends the stored value and this
+   * process's boot nonce, and stores the value the server returns before this call returns.
+   *
+   * @param machineId the machine to ping
+   * @param sequence {@link InstallationIdentity#heartbeatSequence()}
+   * @return the machine and the server's verdict on the sequence
+   * @throws sh.tamga.sdk.error.TamgaInstallationIdentityException when the stored identity cannot
+   *     be read or written
+   */
+  public HeartbeatPing pingHeartbeatWithSequence(String machineId, HeartbeatSequence sequence) {
+    return pingHeartbeatWithSequence(machineId, sequence, new AtomicBoolean());
+  }
+
+  /** As the public method; {@code answered} is set once the server has answered the ping. */
+  HeartbeatPing pingHeartbeatWithSequence(String machineId, HeartbeatSequence sequence,
+      AtomicBoolean answered) {
+    if (sequence == null) {
+      throw new NullPointerException("sequence");
+    }
+    // Queues this object's pings ahead of the store's lock, which not every backend can queue on.
+    ReentrantLock gate = sequence.gate();
+    gate.lock();
+    try {
+      InstallationIdentity identity = sequence.identity();
+      return identity.locked(() -> pingLocked(machineId, identity, answered));
+    } finally {
+      gate.unlock();
+    }
+  }
+
+  private HeartbeatPing pingLocked(String machineId, InstallationIdentity identity,
+      AtomicBoolean answered) {
+    Map<String, Object> meta = new LinkedHashMap<>();
+    meta.put("sequence", identity.sequenceFor(machineId));
+    meta.put("boot", HeartbeatSequence.BOOT);
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("meta", meta);
+    JsonNode root = transport.postJson(
+        Arrays.asList("machines", machineId, "actions", "ping-heartbeat"), body);
+    answered.set(true);
+    Machine machine = Machine.fromResourceNode(root.get("data"));
+    JsonNode answer = root.path("meta");
+    String next = answer.path("sequence").textValue();
+    if (next != null) {
+      identity.saveSequence(machineId, next);
+    }
+    String status = answer.path("sequence_status").textValue();
+    return new HeartbeatPing(machine,
+        status == null ? null : HeartbeatSequenceStatus.of(status));
+  }
+
+  /**
    * Resets a machine's heartbeat, returning it to the not-started state.
    *
    * <p><b>Always {@code 403} for a license-key credential.</b> The server gates this on role, not
@@ -1415,6 +1474,61 @@ public final class TamgaClient {
   }
 
   /**
+   * Downloads an artifact into {@code destination}, checking it against the published
+   * {@code filesize} and {@code checksum} while it streams. The stream is left open.
+   *
+   * <p>The bytes are written before the checksum is known. When this throws, discard what was
+   * written; {@link #downloadArtifactToFile} does that for you.
+   *
+   * <p>The bytes come from the presigned storage URL, fetched without the API credential.
+   *
+   * @param artifactId the artifact
+   * @param destination where the bytes go
+   * @return what was written and verified
+   * @throws sh.tamga.sdk.error.TamgaArtifactIntegrityException when the bytes do not match, or the
+   *     published checksum cannot be verified
+   * @throws java.io.UncheckedIOException when writing to {@code destination} fails
+   * @throws TamgaTransportException when the download itself fails
+   */
+  public ArtifactDownload downloadArtifact(String artifactId, OutputStream destination) {
+    return downloadArtifact(artifactId, destination, null);
+  }
+
+  /** As {@link #downloadArtifact(String, OutputStream)}, naming the download URL's lifetime. */
+  public ArtifactDownload downloadArtifact(String artifactId, OutputStream destination,
+      Duration ttl) {
+    if (destination == null) {
+      throw new NullPointerException("destination");
+    }
+    return new ArtifactFetcher(transport.httpClient())
+        .toStream(requestArtifactDownload(artifactId, ttl), destination);
+  }
+
+  /**
+   * Downloads an artifact to {@code target} with the checks of {@link #downloadArtifact}. The bytes
+   * go to a temporary file beside the target and replace it only once they verified, so a failed
+   * download leaves an existing file as it was and no partial file behind.
+   */
+  public ArtifactDownload downloadArtifactToFile(String artifactId, Path target) {
+    return downloadArtifactToFile(artifactId, target, null);
+  }
+
+  /**
+   * As {@link #downloadArtifactToFile(String, Path)}, naming the download URL's lifetime.
+   *
+   * @param artifactId the artifact
+   * @param target the file to create or replace
+   * @param ttl as for {@link #requestArtifactDownload(String, Duration)}; may be {@code null}
+   */
+  public ArtifactDownload downloadArtifactToFile(String artifactId, Path target, Duration ttl) {
+    if (target == null) {
+      throw new NullPointerException("target");
+    }
+    return new ArtifactFetcher(transport.httpClient())
+        .toFile(requestArtifactDownload(artifactId, ttl), target);
+  }
+
+  /**
    * Refuses a download URL this SDK would not itself be willing to fetch.
    *
    * <p>The URL is chosen by the server, not by the caller, and it is handed straight to whatever
@@ -1519,6 +1633,7 @@ public final class TamgaClient {
     private Random jitter;
     private long maxResponseBytes = Transport.MAX_RESPONSE_BYTES;
     private String productId;
+    private String environment;
     private SigningKeySet responseKeys;
     private boolean requireSignedResponses;
     private Supplier<String> nonceSource;
@@ -1627,6 +1742,23 @@ public final class TamgaClient {
       return this;
     }
 
+    /**
+     * Sends {@code Tamga-Environment} on every API request, naming an environment by id or code
+     * (an Enterprise feature: a Community server answers {@code 402 EE_REQUIRED}). {@code null},
+     * the default, sends no header.
+     *
+     * @throws IllegalArgumentException for an empty value or one with spaces or non-ASCII
+     *     characters
+     */
+    public Builder environment(String value) {
+      if (value != null && !value.matches("[\\x21-\\x7e]+")) {
+        throw new IllegalArgumentException(
+            "environment must be an environment id or code: printable ASCII without spaces.");
+      }
+      this.environment = value;
+      return this;
+    }
+
     Builder nonceSource(Supplier<String> value) {
       this.nonceSource = value;
       return this;
@@ -1693,7 +1825,7 @@ public final class TamgaClient {
       Transport.ResponseSigning signing = responseKeys == null ? null
           : new Transport.ResponseSigning(responseKeys, requireSignedResponses, nonceSource);
       Transport transport = new Transport(client, parsed, accountId, apiVersion, otp,
-          userAgent(), auth, maxRetries, jitter, maxResponseBytes, signing);
+          userAgent(), auth, maxRetries, jitter, maxResponseBytes, signing, environment);
       boolean licenseKeyAuth = auth instanceof CredentialAuth
           && ((CredentialAuth) auth).isLicenseKey();
       String description = "TamgaClient{accountId=" + accountId + ", host=" + parsed.redact()

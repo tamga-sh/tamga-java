@@ -10,12 +10,12 @@ class ValidationCodeTest {
   @Test
   void allTwentyThreeWireValuesAreModelledPlusTheUnknownFallback() {
     // TOO_MANY_USES was retired along with the global uses/max_uses counter it reported --
-    // 24 documented values before, 23 now, plus UNKNOWN.
-    assertThat(ValidationCode.values()).hasSize(24);
+    // 24 documented wire values, plus UNKNOWN.
+    assertThat(ValidationCode.values()).hasSize(25);
   }
 
   @Test
-  void exactlyEighteenCodesAreReachable() {
+  void exactlyNineteenCodesAreReachable() {
     long reachable = 0;
     for (ValidationCode code : ValidationCode.values()) {
       if (code.reachable()) {
@@ -23,7 +23,7 @@ class ValidationCodeTest {
       }
     }
 
-    assertThat(reachable).isEqualTo(18);
+    assertThat(reachable).isEqualTo(19);
   }
 
   @Test

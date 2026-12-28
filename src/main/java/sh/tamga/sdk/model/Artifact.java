@@ -142,9 +142,8 @@ public final class Artifact {
   /**
    * Returns the checksum of the uploaded bytes, or {@code null} when none was recorded.
    *
-   * <p>Worth verifying after a download: the bytes arrive from object storage over a presigned URL
-   * this SDK never sees the contents of, so this is the only end-to-end integrity signal the API
-   * offers for them.
+   * <p>The bytes arrive from object storage over a presigned URL, so this is the only end-to-end
+   * integrity signal the API offers for them. {@code TamgaClient.downloadArtifact} verifies it.
    */
   public String checksum() {
     return checksum;

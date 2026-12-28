@@ -260,8 +260,10 @@ Fetching the build itself. The upgrade check hands back a release, not bytes; th
 artifacts:
 
 ```java
+import java.nio.file.Paths;
 import java.time.Duration;
 import sh.tamga.sdk.model.Artifact;
+import sh.tamga.sdk.model.ArtifactDownload;
 import sh.tamga.sdk.model.ListOptions;
 
 for (Artifact artifact : client.listArtifacts(upgrade.release().id(), ListOptions.defaults())
@@ -269,15 +271,30 @@ for (Artifact artifact : client.listArtifacts(upgrade.release().id(), ListOption
   if (!"darwin".equals(artifact.platform())) {
     continue;
   }
-  // Returns the artifact with redirectUrl populated. It does NOT fetch the bytes, deliberately.
-  Artifact download = client.requestArtifactDownload(artifact.id(), Duration.ofMinutes(30));
-  fetchWithNoCredentials(download.redirectUrl(), artifact.checksum());
+  ArtifactDownload download = client.downloadArtifactToFile(
+      artifact.id(), Paths.get("update.dmg"), Duration.ofMinutes(30));
+  if (!download.checksumVerified()) {
+    // The artifact publishes no checksum: only its size was compared.
+  }
 }
 ```
 
-**Send no credentials to `redirectUrl()`.** It points at object storage, not at the API, and its
-presigned query string is the whole authorisation. Use a plain HTTP client with no auth header and
-no session cookie on it, and verify `checksum()` afterwards.
+`downloadArtifactToFile` streams to a temporary file beside the target and moves it into place only
+after the bytes match the published `filesize` and `checksum` (SHA-256, SHA-384 or SHA-512, hex or
+base64). A mismatch, or a checksum this SDK cannot verify, throws
+`TamgaArtifactIntegrityException`; an existing file at the target is left as it was and no partial
+file stays behind. `downloadArtifact(id, outputStream)` does the same checks into a stream of yours,
+but the bytes are written before the checksum is known, so discard them when it throws. An artifact
+that publishes no checksum is accepted and reported by `checksumVerified()`. A checksum proves the
+bytes are the ones uploaded, not who built them: it comes from the same API as the URL.
+
+The storage request carries no API credential, and drops the interceptors, cookie jar and
+authenticator of a client you supplied; proxy and TLS settings are kept. It has no whole-call
+deadline, only the client's idle read timeout.
+
+If you want to fetch the bytes yourself, `requestArtifactDownload(id, ttl)` returns the artifact with
+`redirectUrl()` populated and fetches nothing. **Send no credentials to `redirectUrl()`.** It points
+at object storage, not at the API, and its presigned query string is the whole authorisation.
 
 The route's own default is a `303 See Other` to that URL, which this SDK never takes: it asks for
 `?redirect=false` and hands you the URL instead, and the client it builds refuses redirects
@@ -854,8 +871,8 @@ public final class FingerprintRatingExample {
 }
 ```
 
-`FingerprintStrength` has the constants `HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM` and
-`UNREPORTED`, and keeps the string of any other level a newer server adds
+`FingerprintStrength` has the constants `HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `INSTALLATION`
+([installation identity](#licensing-in-containers)), `CUSTOM` and `UNREPORTED`, and keeps the string of any other level a newer server adds
 (`isKnown()` is `false`, `wireValue()` is the original text), so such a level never makes a machine
 or policy undecodable. There is no ordering: `Machine.fingerprintBelowMinimum()` is the server's
 verdict against the policy's *current* minimum (`Policy.fingerprintMinStrength()`, `null` = no
@@ -864,6 +881,72 @@ server tracked this, and every response from an older server, read as `UNREPORTE
 scheme and source. A signed `.machine` file carries the same four attributes when the server that
 issued it knew them. This is the server's `FingerprintStrength`, not the lower-case
 `sh.tamga.sdk.fingerprint.Strength` this SDK claims in `metadata.fingerprint`.
+
+## Environments (EE)
+
+```java
+TamgaClient client = TamgaClient.builder(accountId)
+    .auth(AuthTransport.licenseKey(licenseKey))
+    .environment("staging") // id or code
+    .build();
+```
+
+`environment(...)` sends `Tamga-Environment` on every API request (not on artifact downloads from
+object storage). Environments are an Enterprise feature: a Community server answers
+`402 EE_REQUIRED` to a request that names one. Unset, no header is sent.
+
+## Licensing in containers
+
+A container, a CI runner or a cloned VM template has no stable hardware identifier. Use an
+installation identity instead: a random id kept with the application's data.
+
+```java
+import java.nio.file.Paths;
+import sh.tamga.sdk.model.CreateMachineOptions;
+import sh.tamga.sdk.offline.FileStateBackend;
+
+InstallationIdentity identity = InstallationIdentity.loadOrCreate(
+    FileStateBackend.forInstallationIdentity(Paths.get("/var/lib/myapp"))); // a persistent volume
+
+ActivationResult activation = client.activateMachine(
+    CreateMachineOptions.ofInstallation(identity, licenseId), null);
+
+HeartbeatScheduler heartbeat = HeartbeatScheduler.builder(client, activation.machine().id())
+    .sequence(identity.heartbeatSequence())
+    .onSequenceNotOk((machine, status) -> log.warn("heartbeat sequence: {}", status))
+    .build();
+heartbeat.start();
+```
+
+- **Keep the record on storage that lasts as long as the installation.** Without a volume every
+  restart is a new machine. `FileStateBackend.forInstallationIdentity` uses its own file, so it can
+  share a directory with the offline activator; with your own `StateBackend`, give the identity a
+  store of its own. A damaged record is never silently replaced.
+- **The heartbeat sequence.** The server hands out an opaque value on every ping and the SDK stores
+  it before the call returns. `ENROLLED` is the normal first answer, and `DUPLICATE` is normal after
+  a lost response or a failed save. If the identity cannot be read or locked, a scheduler with an
+  `onTick` callback reports the error to it and then pings without a sequence, so the machine stays
+  alive. Without `.sequence(...)`, heartbeats are unchanged.
+- **Clone detection.** A restart alone is not a clone signal. What the server counts is a
+  *conflict*: a `DUPLICATE` or `REGRESSED` value presented by a process other than the one that
+  advanced it, which is what a second copy of the record does. The first conflict marks the machine
+  `SUSPECTED`, sustained conflicts make it `CONFIRMED`; `SUSPECTED` clears by itself after the
+  policy's grace period. A validation reports `CLONE_DETECTED` only when it is scoped to the
+  machine's fingerprint and the policy's `clone_response` is `RESTRICT`. With a license key,
+  deleting a `CONFIRMED` machine is refused (`409 CLONE_STATUS_LOCKED`).
+- **Sharing one identity.** Create one `InstallationIdentity` per process. Several processes may
+  share an identity **only through shared storage whose lock works across them**: each ping holds
+  `StateBackend.exclusive` while it reads the value, pings and stores the new one.
+  `FileStateBackend` locks across processes on a local file system; a network file system with
+  unreliable locks does not qualify, and neither does a custom backend that keeps the default,
+  unlocked `exclusive`. Copies of the record (a cloned volume, an image with a stored identity baked
+  in, a restored snapshot) are what gets detected.
+- **Replicas** that should each take a seat need an identity each.
+- **Stateless workloads** that need no per-machine seat can skip activation and validate the license
+  key at start and periodically. Where a seat per running replica is wanted, activate a lease on
+  start, heartbeat it, and let a policy with `require_heartbeat` cull the dead ones; deactivate on a
+  clean shutdown. With a license-key credential, deleting a machine that has been used counts
+  against the policy's `max_transfers_per_year`.
 
 ## Offline verification
 
@@ -1282,6 +1365,17 @@ arbitrary context to prove that a signature made for another format is refused.
 > does not depend on this package. A fixed seed committed to a repository makes that key public,
 > which is fine for a test and is why a test key must never guard anything real.
 
+### Live server tests
+
+`LiveServerTest` runs against a real server and only when `TAMGA_TEST_URL`, `TAMGA_TEST_ACCOUNT`
+and `TAMGA_TEST_LICENSE_KEY` are all set; otherwise JUnit reports it as disabled. The license needs
+room for one more machine, which the test removes afterwards.
+
+```sh
+TAMGA_TEST_URL=https://... TAMGA_TEST_ACCOUNT=... TAMGA_TEST_LICENSE_KEY=... \
+  ./gradlew test --tests sh.tamga.sdk.LiveServerTest
+```
+
 ## Security notes
 
 Every claim below points at the code that implements it.
@@ -1342,12 +1436,14 @@ boundaries, not oversights.
   reads no hardware identifiers, and [hardware detection](#hardware-fingerprints) is opt-in: a
   cloned VM template shares its identifiers, a container has none, a replaced motherboard changes
   them, and no default is right for both a desktop app and a Kubernetes sidecar. For containers,
-  pods, auto-scaled nodes and per-user licensing, producing a stable set of components is yours;
+  pods and auto-scaled nodes use an [installation identity](#licensing-in-containers) or produce a
+  stable set of components yourself (per-user licensing is yours too);
   `Fingerprint` combines them into one string identically across all eight SDKs; see
   [Machine fingerprints](#machine-fingerprints).
 - **Embedding the account public key**, plus its rotation and key-id handling. Offline verification
   takes the key as a parameter; getting it into the binary is out of scope.
-- **Persistence.** Nothing is written to disk. Storing `.lic`/`.machine` files, deciding when to
+- **Persistence.** The SDK writes only what you ask it to (offline activation state, the
+  installation identity, downloaded artifacts). Storing `.lic`/`.machine` files, deciding when to
   refresh them, and securing the license key (keychain, DPAPI, file permissions) are yours. The
   only cache is the 60-second in-memory entitlement cache, which does not survive a restart.
 - **Grace periods and offline policy.** How many days to run without a network, and how many
@@ -1380,7 +1476,7 @@ boundaries, not oversights.
   (this SDK used to state it did not, and never read it — a machine file consequently verified
   forever), but the server never re-checks an already-issued offline file, so the `ttl` you
   requested at checkout is only as binding as the client that reads it.
-- **5 of the 23 `ValidationCode` values are unreachable.** All 23 are modelled for
+- **5 of the 24 `ValidationCode` values are unreachable.** All 24 are modelled for
   forward-compatibility, and `ValidationCode.reachable()` reports which. Do not build behaviour on
   an unreachable one. `ENTITLEMENTS_MISSING` and `FINGERPRINT_SCOPE_MISMATCH` moved into the
   reachable set once the server started enforcing those two scope fields, and

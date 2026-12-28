@@ -39,6 +39,10 @@ public final class FingerprintStrength {
    */
   public static final FingerprintStrength OS_INSTALL = new FingerprintStrength("OS_INSTALL");
 
+  /** A random id kept with the application's data: {@code installation-id}. */
+  public static final FingerprintStrength INSTALLATION =
+      new FingerprintStrength("INSTALLATION");
+
   /** A fingerprint the vendor chose. The server can say nothing about it. */
   public static final FingerprintStrength CUSTOM = new FingerprintStrength("CUSTOM");
 
@@ -55,7 +59,7 @@ public final class FingerprintStrength {
   }
 
   /**
-   * Returns the strength for a wire value: the matching constant for one of the five known
+   * Returns the strength for a wire value: the matching constant for one of the six known
    * spellings, otherwise a new instance that keeps the string.
    *
    * @throws NullPointerException if {@code wireValue} is {@code null}
@@ -69,6 +73,8 @@ public final class FingerprintStrength {
         return HARDWARE_WEAK;
       case "OS_INSTALL":
         return OS_INSTALL;
+      case "INSTALLATION":
+        return INSTALLATION;
       case "CUSTOM":
         return CUSTOM;
       case "UNREPORTED":
@@ -88,9 +94,10 @@ public final class FingerprintStrength {
     return wireValue;
   }
 
-  /** Returns {@code true} for one of the five levels this SDK knows, {@code false} otherwise. */
+  /** Returns {@code true} for one of the six levels this SDK knows, {@code false} otherwise. */
   public boolean isKnown() {
     return this == HARDWARE || this == HARDWARE_WEAK || this == OS_INSTALL || this == CUSTOM
+        || this == INSTALLATION
         || this == UNREPORTED;
   }
 

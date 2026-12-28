@@ -109,6 +109,7 @@ public final class Transport {
   private final String accountId;
   private final String apiVersion;
   private final String otp;
+  private final String environment;
   private final String userAgent;
   private final AuthTransport auth;
   private final int maxRetries;
@@ -143,7 +144,8 @@ public final class Transport {
   @SuppressWarnings("checkstyle:ParameterNumber")
   Transport(OkHttpClient httpClient, HttpUrl baseUrl, String accountId, String apiVersion,
       String otp, String userAgent, AuthTransport auth, int maxRetries, Random jitter,
-      long maxResponseBytes, ResponseSigning signing) {
+      long maxResponseBytes, ResponseSigning signing, String environment) {
+    this.environment = environment;
     this.signing = signing;
     this.maxResponseBytes = maxResponseBytes;
     this.httpClient = httpClient;
@@ -444,7 +446,7 @@ public final class Transport {
           buildRequest(method, segments, query, encodedBody, accept, accountScoped, nonce);
       Response response;
       try {
-        response = httpClient.newCall(request).execute();
+        response = HttpCalls.execute(httpClient.newCall(request)::execute);
       } catch (IOException e) {
         throw new TamgaTransportException("Request to " + path + " failed.", e);
       }
@@ -467,6 +469,11 @@ public final class Transport {
     }
   }
 
+  /** The configured client, for {@link ArtifactFetcher} to derive a credential-free one from. */
+  OkHttpClient httpClient() {
+    return httpClient;
+  }
+
   @SuppressWarnings("checkstyle:ParameterNumber")
   private Request buildRequest(String method, List<String> segments, Map<String, String> query,
       byte[] encodedBody, String accept, boolean accountScoped, String signatureNonce) {
@@ -487,6 +494,9 @@ public final class Transport {
     requestBuilder.header("Tamga-Version", sanitizeVersion(apiVersion));
     if (otp != null && !otp.isEmpty()) {
       requestBuilder.header("Tamga-OTP", otp);
+    }
+    if (environment != null) {
+      requestBuilder.header("Tamga-Environment", environment);
     }
     if (signatureNonce != null) {
       requestBuilder.header(ResponseSignatureVerifier.ACCEPT_SIGNATURE_HEADER,

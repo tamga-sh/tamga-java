@@ -73,6 +73,10 @@ public final class FileStateBackend implements StateBackend {
   static final String FILE_NAME = "offline-state-java-v1.bin";
   static final String LOCK_NAME = "offline-state-v1.lock";
   static final String TEMP_PREFIX = "." + FILE_NAME + ".";
+  static final String IDENTITY_FILE_NAME = "installation-identity-java-v1.bin";
+  static final String IDENTITY_LOCK_NAME = "installation-identity.lock";
+  /** A heartbeat holds the identity lock across its request, retries included. */
+  static final long IDENTITY_LOCK_WAIT_MILLIS = 120_000L;
   static final String TEMP_SUFFIX = ".tmp";
   /** A real record is a few kilobytes (it holds one bundle); this is generous. */
   static final int MAX_STATE_BYTES = 2 * 1024 * 1024;
@@ -119,6 +123,8 @@ public final class FileStateBackend implements StateBackend {
 
   private final StateOpener opener;
   private final Path directory;
+  private final String lockName;
+  private final String tempPrefix;
   private final Path path;
   private final Path lockPath;
   private final long lockWaitNanos;
@@ -127,10 +133,18 @@ public final class FileStateBackend implements StateBackend {
 
   private FileStateBackend(Path directory, long lockWaitMillis, long lockPollMillis,
       LockAttempt lockAttempt, StateOpener opener) {
+    this(directory, FILE_NAME, LOCK_NAME, lockWaitMillis, lockPollMillis, lockAttempt, opener);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  private FileStateBackend(Path directory, String fileName, String lockName, long lockWaitMillis,
+      long lockPollMillis, LockAttempt lockAttempt, StateOpener opener) {
+    this.lockName = lockName;
+    this.tempPrefix = "." + fileName + ".";
     this.opener = opener;
     this.directory = directory.toAbsolutePath();
-    this.path = this.directory.resolve(FILE_NAME);
-    this.lockPath = this.directory.resolve(LOCK_NAME);
+    this.path = this.directory.resolve(fileName);
+    this.lockPath = this.directory.resolve(lockName);
     this.lockWaitNanos = TimeUnit.MILLISECONDS.toNanos(lockWaitMillis);
     this.lockPollMillis = lockPollMillis;
     this.lockAttempt = lockAttempt;
@@ -154,6 +168,16 @@ public final class FileStateBackend implements StateBackend {
   public static FileStateBackend inDirectory(Path directory) {
     return new FileStateBackend(directory, LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS,
         FileChannel::tryLock, NO_FOLLOW_OPENER);
+  }
+
+  /**
+   * A backend for an {@code InstallationIdentity} in {@code directory}, typically on the
+   * application's persistent volume. It has its own file and lock, so it can share a directory
+   * with the offline activator's backend without either overwriting the other.
+   */
+  public static FileStateBackend forInstallationIdentity(Path directory) {
+    return new FileStateBackend(directory, IDENTITY_FILE_NAME, IDENTITY_LOCK_NAME,
+        IDENTITY_LOCK_WAIT_MILLIS, LOCK_POLL_MILLIS, FileChannel::tryLock, NO_FOLLOW_OPENER);
   }
 
   /**
@@ -313,10 +337,10 @@ public final class FileStateBackend implements StateBackend {
   public void store(byte[] sealedRecord) throws IOException {
     requireReplaceable();
     Files.createDirectories(directory, DIRECTORY_ATTRIBUTES);
-    sweepStaleTempFiles(directory, System.currentTimeMillis());
+    sweepStaleTempFiles(directory, tempPrefix, System.currentTimeMillis());
     byte[] suffix = new byte[8];
     RANDOM.nextBytes(suffix);
-    Path temp = directory.resolve(TEMP_PREFIX + RequestEncoder.hex(suffix) + TEMP_SUFFIX);
+    Path temp = directory.resolve(tempPrefix + RequestEncoder.hex(suffix) + TEMP_SUFFIX);
     try {
       writeSynced(temp, sealedRecord);
       retryTransient(RENAME_ATTEMPTS, RENAME_RETRY_DELAY_MILLIS,
@@ -394,7 +418,7 @@ public final class FileStateBackend implements StateBackend {
       // The root exists, so an absolute path always ends the loop before it runs out of parents.
       existing = java.util.Objects.requireNonNull(existing.getParent());
     }
-    return existing.toRealPath().resolve(existing.relativize(directory)).resolve(LOCK_NAME);
+    return existing.toRealPath().resolve(existing.relativize(directory)).resolve(lockName);
   }
 
   private boolean acquireJvmLock(ReentrantLock jvmLock, long deadline) throws IOException {
@@ -495,10 +519,14 @@ public final class FileStateBackend implements StateBackend {
    * pulled from under it. Best effort.
    */
   static void sweepStaleTempFiles(Path directory, long nowMillis) {
+    sweepStaleTempFiles(directory, TEMP_PREFIX, nowMillis);
+  }
+
+  private static void sweepStaleTempFiles(Path directory, String tempPrefix, long nowMillis) {
     try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
       for (Path entry : entries) {
         String name = String.valueOf(entry.getFileName());
-        if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) {
+        if (!name.startsWith(tempPrefix) || !name.endsWith(TEMP_SUFFIX)) {
           continue;
         }
         BasicFileAttributes attributes = Files.readAttributes(entry, BasicFileAttributes.class,

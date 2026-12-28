@@ -100,6 +100,7 @@ class FingerprintProvenanceTest {
         {"HARDWARE_WEAK", FingerprintStrength.HARDWARE_WEAK},
         {"OS_INSTALL", FingerprintStrength.OS_INSTALL},
         {"CUSTOM", FingerprintStrength.CUSTOM},
+        {"INSTALLATION", FingerprintStrength.INSTALLATION},
         {"UNREPORTED", FingerprintStrength.UNREPORTED},
     };
     for (Object[] level : levels) {

@@ -15,9 +15,8 @@ package sh.tamga.sdk.model;
  * the response it is about to return, and the CORS expose list is what additionally lets a browser
  * read them.
  *
- * <p>Deliberately not modeled: {@code Tamga-Environment}. That one really is unread -- the only
- * mention of it server-side is a comment marking where a future environment id would be taken
- * from.
+ * <p>Deliberately not modeled: a {@code Tamga-Environment} response header. The environment is a
+ * request header (see {@code TamgaClient.Builder.environment}).
  */
 public final class ResponseMetadata {
 

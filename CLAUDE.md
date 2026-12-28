@@ -13,6 +13,9 @@ endpoint, and enum value comes from it — is the Tamga API protocol specificati
 throughout this file by that name. It is maintained privately and is not linkable from public
 documentation.
 
+**Java baseline: 11** (`options.release = 11`); JDK 17 is only the build toolchain and the lower CI
+leg.
+
 **Current state: complete.** `crypto/` (AES-256-GCM, HKDF-SHA256, ML-DSA-87),
 `checkout/` (`LicenseFile`, `MachineFile`), `proof/` (`OfflineProofV3`), and the HTTP surface (`TamgaClient`'s 31 endpoint methods, `Transport`,
 `AuthTransport`'s seven forms, the JSON:API error model, the entitlement cache, both heartbeat
@@ -305,8 +308,8 @@ source doc for the full set, including analytics/EE items that don't touch this 
   three expiration strategies an expired license still authenticates and validate reports
   `EXPIRED`). All three, plus the four create-time limit codes and `TOO_MANY_PROCESSES`, are
   mapped to their own `TamgaApiException` subclasses.
-- **19 of 24 `ValidationCode` values are reachable, and the scope story has changed twice over.**
-  Model all 24 with lenient/unknown-value decoding (`@JsonEnumDefaultValue` on `UNKNOWN`), but
+- **20 of 25 `ValidationCode` values are reachable, and the scope story has changed twice over.**
+  Model all 25 (`CLONE_DETECTED` needs a fingerprint-scoped validation and `clone_response = RESTRICT`) with lenient/unknown-value decoding (`@JsonEnumDefaultValue` on `UNKNOWN`), but
   don't build UI/UX around the 5 that are declared and never emitted (`BANNED`,
   `COMPONENTS_SCOPE_MISMATCH`, `CHECKSUM_SCOPE_MISMATCH`, `VERSION_SCOPE_MISMATCH`, and
   `NOT_FOUND`, which surfaces as an HTTP 404 instead of this code). `HEARTBEAT_NOT_STARTED`/
@@ -415,9 +418,18 @@ source doc for the full set, including analytics/EE items that don't touch this 
   `TimeoutLayer`; matching it exactly makes the two race, and the local timeout usually wins,
   throwing away the server's `504` and with it the `X-Request-Id` that is the only handle support
   has on a slow request. `TamgaClient.DEFAULT_TIMEOUT` is 45 s for that reason.
-- **`Tamga-Environment` request header does nothing server-side.** It's a planned EE feature with
-  no request-parsing code path yet. Don't expose a client-facing "environment" option that implies
-  it's honored today.
+- **`Tamga-Environment` is read by the server (EE only).** `TamgaClient.Builder.environment` sends
+  it on every API request; a Community server answers `402 EE_REQUIRED`. It is never sent to the
+  presigned storage URL.
+- **Artifact downloads go through `ArtifactFetcher`**, a client derived from the configured one with
+  interceptors, cookie jar, authenticator, cache and call timeout removed. Keep it that way: the
+  presigned URL is the credential. It checks `filesize` and `checksum` while streaming and fails
+  closed on a checksum it cannot verify.
+- **Installation identity and heartbeat sequence** (`InstallationIdentity`, `HeartbeatSequence`):
+  fingerprint is SHA-256 of `tamga-install-v1:<id>` (shared cross-SDK vector in
+  `InstallationIdentityTest`), the sequence is stored before a ping returns, the boot nonce is
+  per process and never stored, and a damaged record is never regenerated. Its `StateBackend` is
+  separate from the offline activator's.
 - **Fresh policies default to non-existent enum variants.** `overage_strategy` defaults to the
   literal string `"DENY_ACCESS"` and `heartbeat_resurrection_strategy` to `"NO_RESURRECTION"` —
   neither is a real variant. The server silently treats both as the "no restriction" variant
