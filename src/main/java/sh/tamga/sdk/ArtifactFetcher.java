@@ -50,16 +50,17 @@ final class ArtifactFetcher {
         .cache(null)
         // A whole-call deadline would cut off any large download; the idle read timeout stays.
         .callTimeout(0, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
+        // A redirect from the storage host is an error, not somewhere else to fetch from.
+        .followRedirects(false)
         .followSslRedirects(false)
         .build();
   }
 
-  /** The published digest, or {@code null} when the artifact publishes none. */
   private static Digest digestOf(Artifact artifact) {
     String checksum = artifact.checksum();
     if (checksum == null || checksum.isEmpty()) {
-      return null;
+      throw new TamgaArtifactIntegrityException(Failure.MISSING_CHECKSUM, artifact.id(),
+          "The artifact publishes no checksum, so it cannot be verified.");
     }
     byte[] expected = decode(checksum);
     String algorithm = null;
@@ -171,9 +172,7 @@ final class ArtifactFetcher {
       if (expectedSize != null && total > expectedSize) {
         throw sizeMismatch(artifact, "is longer than");
       }
-      if (digest != null) {
-        digest.message.update(buffer, 0, read);
-      }
+      digest.message.update(buffer, 0, read);
       try {
         destination.write(buffer, 0, read);
       } catch (IOException e) {
@@ -184,11 +183,11 @@ final class ArtifactFetcher {
     if (expectedSize != null && total != expectedSize) {
       throw sizeMismatch(artifact, "is shorter than");
     }
-    if (digest != null && !MessageDigest.isEqual(digest.message.digest(), digest.expected)) {
+    if (!MessageDigest.isEqual(digest.message.digest(), digest.expected)) {
       throw new TamgaArtifactIntegrityException(Failure.CHECKSUM_MISMATCH, artifact.id(),
           "The downloaded bytes do not match the artifact's checksum.");
     }
-    return new ArtifactDownload(artifact, total, digest != null);
+    return new ArtifactDownload(artifact, total, true);
   }
 
   private static TamgaArtifactIntegrityException sizeMismatch(Artifact artifact, String how) {
