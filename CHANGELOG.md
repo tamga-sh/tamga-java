@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.11.0](https://github.com/tamga-sh/tamga-java/compare/v1.10.0...v1.11.0) (2026-12-28)
+
+
+### Features
+
+* add release listing and reads and the package upgrade check for container images ([#93](https://github.com/tamga-sh/tamga-java/issues/93)) ([7a49bc9](https://github.com/tamga-sh/tamga-java/commit/7a49bc92d6a1865e20021ad83418b929e5d7021d))
+* add verified downloads, installation identity and heartbeat sequence ([#91](https://github.com/tamga-sh/tamga-java/issues/91)) ([815f0af](https://github.com/tamga-sh/tamga-java/commit/815f0af5d141b8d2ec9b3901fc1e64ce8eb5959c))
+
 ## [1.10.0](https://github.com/tamga-sh/tamga-java/compare/v1.9.1...v1.10.0) (2026-12-15)
 
 
