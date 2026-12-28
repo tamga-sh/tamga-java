@@ -48,6 +48,8 @@ public class TamgaApiException extends RuntimeException {
       ResponseMetadata responseMetadata) {
     String code = error == null ? TamgaError.UNKNOWN_CODE : error.code();
     switch (code) {
+      case "ARTIFACT_NOT_READY":
+        return new ArtifactNotReadyException(error, httpStatus, responseMetadata);
       case "NOT_FOUND":
         return new NotFoundException(error, httpStatus, responseMetadata);
       case "UNAUTHORIZED":
@@ -128,6 +130,18 @@ public class TamgaApiException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
     NotFoundException(TamgaError error, int status, ResponseMetadata metadata) {
+      super(error, status, metadata);
+    }
+  }
+
+  /**
+   * The artifact has no finished upload to download. HTTP 409, seen by vendor credentials only;
+   * others get {@code 404}.
+   */
+  public static final class ArtifactNotReadyException extends TamgaApiException {
+    private static final long serialVersionUID = 1L;
+
+    ArtifactNotReadyException(TamgaError error, int status, ResponseMetadata metadata) {
       super(error, status, metadata);
     }
   }

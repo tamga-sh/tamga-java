@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,7 @@ import sh.tamga.sdk.model.Page;
 import sh.tamga.sdk.model.Policy;
 import sh.tamga.sdk.model.Process;
 import sh.tamga.sdk.model.Release;
+import sh.tamga.sdk.model.ReleaseListOptions;
 import sh.tamga.sdk.model.Scope;
 import sh.tamga.sdk.model.SigningKey;
 import sh.tamga.sdk.model.UpdateMachineOptions;
@@ -1294,12 +1296,10 @@ public final class TamgaClient {
    * credential. This SDK sends its credential regardless, per its rule that credentials go on
    * every request.
    *
-   * <p>Two outcomes arrive as exceptions rather than as a result: a <b>suspended</b> license is
-   * refused with {@code 403} ({@link TamgaApiException.ForbiddenException}) rather than being
-   * folded into the {@code 204}, and an unknown product id answers {@code 404}. A malformed query
-   * is rejected by a bare extractor that answers <b>plain-text</b> {@code 400}, not a JSON:API
-   * error document, so it surfaces with the synthetic {@code UNKNOWN} code the error path uses for
-   * any non-JSON:API body.
+   * <p><b>Without {@link UpgradeCheckOptions#withConstraint} the server offers patch releases
+   * only</b> ({@code ~x.y.z} of the installed version); a constraint such as {@code >=1.0.0}
+   * widens it. A version with a {@code v} prefix is {@code 422 INVALID_VERSION}, and {@code 204}
+   * means nothing newer. A missing parameter is {@code 400 INVALID_QUERY}.
    *
    * <p>No download URL comes back on this route -- the release resource carries none. Fetch the
    * offered release's artifacts with {@link #listArtifacts} and mint a URL for the one you want
@@ -1322,6 +1322,42 @@ public final class TamgaClient {
           "The upgrade check answered 200 with no release resource.");
     }
     return UpgradeCheckResult.of(release);
+  }
+
+  // ---------------------------------------------------------------- releases
+
+  /**
+   * Lists the releases this credential may see, <b>offset</b>-paginated like
+   * {@link #listMachines}. A license sees only releases it may reach; {@link OffsetPage#total()}
+   * counts only those.
+   *
+   * @param options the page and filters; {@link ReleaseListOptions#defaults()} for everything
+   * @return one page
+   * @throws NullPointerException if {@code options} is {@code null}
+   */
+  public OffsetPage<Release> listReleases(ReleaseListOptions options) {
+    Objects.requireNonNull(options, "options");
+    int size = options.pageSize() > 0 ? options.pageSize() : DEFAULT_PAGE_SIZE;
+    JsonNode root =
+        transport.getJson(Collections.singletonList("releases"), options.toQuery(size));
+    List<Release> items = new ArrayList<>();
+    for (JsonNode node : root.path("data")) {
+      items.add(Release.fromResourceNode(node));
+    }
+    return OffsetPage.fromMetaNode(items, root.get("meta"));
+  }
+
+  /**
+   * Reads one release.
+   *
+   * @param releaseId the release
+   * @return the release
+   * @throws NullPointerException if {@code releaseId} is {@code null}
+   */
+  public Release getRelease(String releaseId) {
+    Objects.requireNonNull(releaseId, "releaseId");
+    JsonNode root = transport.getJson(Arrays.asList("releases", releaseId), null);
+    return Release.fromResourceNode(root.get("data"));
   }
 
   // --------------------------------------------------------------- artifacts
@@ -1433,6 +1469,13 @@ public final class TamgaClient {
    * All four carry the generic code {@code FORBIDDEN} and differ only in {@code detail}, so treat
    * the code as "not for this license" rather than as a credential problem to retry.
    *
+   * <p>For a license key or an anonymous caller the server caps the URL at <b>300 seconds</b>,
+   * whatever {@code ttl} asks for; vendor and product tokens may ask for up to a week.
+   *
+   * <p>An artifact with no finished upload is {@code 409 ARTIFACT_NOT_READY}
+   * ({@link TamgaApiException.ArtifactNotReadyException}) to vendor credentials, {@code 404} to
+   * others.
+   *
    * <p>A {@code 422 STORAGE_UNAVAILABLE} means the server has no object storage configured. A
    * lifetime outside the accepted range that reaches the server comes back as {@code 422
    * PRESIGN_TTL_INVALID} -- note the prefix: that is a different code from the {@code TTL_INVALID}
@@ -1449,6 +1492,7 @@ public final class TamgaClient {
    *     is checked here so it costs no round trip
    */
   public Artifact requestArtifactDownload(String artifactId, Duration ttl) {
+    Objects.requireNonNull(artifactId, "artifactId");
     Map<String, String> query = new LinkedHashMap<>();
     // Always explicit, never omitted -- the default is the 303 this SDK must not follow.
     query.put("redirect", "false");
@@ -1480,13 +1524,15 @@ public final class TamgaClient {
    * <p>The bytes are written before the checksum is known. When this throws, discard what was
    * written; {@link #downloadArtifactToFile} does that for you.
    *
-   * <p>The bytes come from the presigned storage URL, fetched without the API credential.
+   * <p>The bytes come from the presigned storage URL, fetched without the API credential. A
+   * redirect from the storage host is an error.
    *
    * @param artifactId the artifact
    * @param destination where the bytes go
    * @return what was written and verified
    * @throws sh.tamga.sdk.error.TamgaArtifactIntegrityException when the bytes do not match, or the
-   *     published checksum cannot be verified
+   *     artifact publishes no checksum or one that cannot be verified
+   * @throws NullPointerException if {@code artifactId} or {@code destination} is {@code null}
    * @throws java.io.UncheckedIOException when writing to {@code destination} fails
    * @throws TamgaTransportException when the download itself fails
    */
@@ -1497,9 +1543,8 @@ public final class TamgaClient {
   /** As {@link #downloadArtifact(String, OutputStream)}, naming the download URL's lifetime. */
   public ArtifactDownload downloadArtifact(String artifactId, OutputStream destination,
       Duration ttl) {
-    if (destination == null) {
-      throw new NullPointerException("destination");
-    }
+    Objects.requireNonNull(artifactId, "artifactId");
+    Objects.requireNonNull(destination, "destination");
     return new ArtifactFetcher(transport.httpClient())
         .toStream(requestArtifactDownload(artifactId, ttl), destination);
   }
@@ -1521,9 +1566,8 @@ public final class TamgaClient {
    * @param ttl as for {@link #requestArtifactDownload(String, Duration)}; may be {@code null}
    */
   public ArtifactDownload downloadArtifactToFile(String artifactId, Path target, Duration ttl) {
-    if (target == null) {
-      throw new NullPointerException("target");
-    }
+    Objects.requireNonNull(artifactId, "artifactId");
+    Objects.requireNonNull(target, "target");
     return new ArtifactFetcher(transport.httpClient())
         .toFile(requestArtifactDownload(artifactId, ttl), target);
   }

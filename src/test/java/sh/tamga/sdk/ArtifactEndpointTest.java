@@ -77,6 +77,7 @@ class ArtifactEndpointTest {
    */
   private static String artifactResource(String id, String redirectUrl) {
     return "{\"id\":\"" + id + "\",\"type\":\"artifacts\",\"attributes\":{"
+        + "\"releaseId\":\"rel-1\","
         + "\"filename\":\"app-1.2.0-x86_64.dmg\",\"filetype\":\"dmg\",\"filesize\":41943040,"
         + "\"checksum\":\"sha256:abc\",\"platform\":\"darwin\",\"arch\":\"arm64\","
         + "\"signature\":\"sig-1\",\"status\":\"UPLOADED\","
@@ -169,6 +170,13 @@ class ArtifactEndpointTest {
 
     assertThat(artifact.created()).isEqualTo(Instant.parse("2026-08-21T10:00:00Z"));
     assertThat(artifact.updated()).isEqualTo(Instant.parse("2026-08-21T11:00:00Z"));
+  }
+
+  @Test
+  void artifactCarriesItsRelease() {
+    enqueueJson("{\"data\":" + artifactResource("art-1", null) + "}");
+
+    assertThat(client.getArtifact("art-1").releaseId()).isEqualTo("rel-1");
   }
 
   @Test
