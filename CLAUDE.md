@@ -205,8 +205,8 @@ source doc for the full set, including analytics/EE items that don't touch this 
   constraints to encode when it is implemented: an up-to-date caller gets **204 with an empty
   body**, so an "optional release" return type that cannot distinguish 204 from a decode failure
   is wrong; omitting `constraint` defaults to patch-only (`~x.y.z`); omitting `channel` matches
-  **every** channel including alpha and dev, so require it at the API level; the handler uses a
-  bare query extractor, so a malformed query answers **plain-text 400**, not JSON:API.
+  **every** channel including alpha and dev, so require it at the API level; a malformed query
+  answers `400 INVALID_QUERY`.
 - **The artifact read and download routes are reachable now, and are implemented.** The previous
   directive here — "`artifact.download` is in no role's default permission set, so that one is
   genuinely blocked upstream" — was true when written and is no longer: tamga-api `e6d317b`
@@ -424,7 +424,7 @@ source doc for the full set, including analytics/EE items that don't touch this 
 - **Artifact downloads go through `ArtifactFetcher`**, a client derived from the configured one with
   interceptors, cookie jar, authenticator, cache and call timeout removed. Keep it that way: the
   presigned URL is the credential. It checks `filesize` and `checksum` while streaming and fails
-  closed on a checksum it cannot verify.
+  closed on a missing checksum or one it cannot verify. The storage fetch follows no redirect.
 - **Installation identity and heartbeat sequence** (`InstallationIdentity`, `HeartbeatSequence`):
   fingerprint is SHA-256 of `tamga-install-v1:<id>` (shared cross-SDK vector in
   `InstallationIdentityTest`), the sequence is stored before a ping returns, the boot nonce is
